@@ -1,17 +1,39 @@
-# ইসলাম মেডিকেল এন্ড ই-সেন্টার — Print Counter Web App
+# ইসলাম মেডিকেল এন্ড ই-সেন্টার — লাইভ প্রিন্ট শপ সিস্টেম
 
-## চালানোর নিয়ম
+মোবাইল QR স্ক্যান করে কাস্টমার ফাইল আপলোড, কাউন্টার কম্পিউটারে রিয়েল-টাইম অর্ডার কিউ ও সাউন্ড নোটিফিকেশন, প্রিন্ট ও পিকআপ ট্র্যাকিং এবং ২২টি ব্রাউজার-লোকাল PDF/ছবি টুলস।
+
+## কার্যকর ফিচারসমূহ
+- **লাইভ কাস্টমার আপলোড পোর্টাল (`/upload`):** কাস্টমার মোবাইল দিয়ে QR স্ক্যান করে একাধিক ফাইল, কপি সংখ্যা, সাদাকালো/রঙিন, কাগজের মাপ ও নোট পাঠাতে পারবে এবং টোকেন নম্বর (`IMP-001`) ও পিকআপ কোড পাবে।
+- **রিয়েল-টাইম অর্ডার কিউ ও সাউন্ড নোটিফিকেশন:** নতুন অর্ডার এলে কাউন্টার ড্যাশবোর্ডে তাৎক্ষণিক নোটিফিকেশন (SSE + পোলিং) ও Web Audio বেল সাউন্ড বাজবে।
+- **প্রিন্ট, প্রিভিউ, বিলিং ও টুলস সংযোগ:** অর্ডার ফাইল সরাসরি প্রিভিউ/প্রিন্ট করা, বিল (`৳`) সেট করা, স্ট্যাটাস (`অপেক্ষমাণ` → `প্রিন্ট হচ্ছে` → `রেডি` → `হস্তান্তরিত`) পরিবর্তন করা এবং যেকোনো অর্ডার ফাইল এক ক্লিকে PDF/ছবি টুলসে পাঠানো।
+- **কাউন্টার QR ও প্রিন্টেবল A4 স্ট্যান্ডি পোস্টার:** ড্যাশবোর্ড থেকেই আসল স্ক্যানযোগ্য QR PNG ডাউনলোড ও A4 স্ট্যান্ডি পোস্টার প্রিন্ট।
+- **২২টি ব্রাউজার-লোকাল PDF ও ছবি টুলস:** PDF মার্জ, ভাগ (`split`), ঘোরানো, পৃষ্ঠা মুছে ফেলা, ইন্টারঅ্যাক্টিভ পৃষ্ঠা সাজানো, কম্প্রেস, ছবি ↔ PDF, Word (`.docx`) প্রিন্ট/HTML রূপান্তর, NID A4, দেশভিত্তিক পাসপোর্ট ও ফটো শিট, ডক স্ক্যানার, ব্যাকগ্রাউন্ড ক্লিনার, সাদাকালো ফটোকপি ক্লিনার ও সিগনেচার প্যাড।
+
+---
+
+## লোকালি চালানোর নিয়ম
 1. Node.js 20+ ইনস্টল করুন।
-2. এই ফোল্ডারে টার্মিনাল খুলে `npm install` চালান।
-3. `npm run dev` চালান।
-4. ব্রাউজারে দেখানো লোকাল URL খুলুন।
-5. প্রোডাকশন বিল্ড: `npm run build`।
+2. প্রজেক্ট ফোল্ডারে টার্মিনাল খুলে চালান:
+   ```bash
+   npm install
+   npm run dev
+   ```
+3. ব্রাউজারে `http://localhost:3000` (কাউন্টার) এবং `http://localhost:3000/upload` (কাস্টমার পোর্টাল) খুলুন।
 
-## বর্তমানে কার্যকর
-- Responsive বাংলা dashboard ও টুল ক্যাটালগ।
-- PDF merge (PDF + image), split, rotate, page delete, page numbering, watermark.
-- Image to PDF, basic image resize/re-encode, grayscale photocopy effect, basic contrast enhancement.
-- Browser-local processing: নির্বাচিত ফাইল সার্ভারে আপলোড হয় না।
+---
 
-## গুরুত্বপূর্ণ সীমাবদ্ধতা
-এটি runnable frontend MVP, সম্পূর্ণ production shop system নয়। অর্ডার কিউ, লাইভ customer upload, sound notification, QR publishing, accounts, role-based login, analytics, cloud sync, offline PWA caching, admin policy, audit logs ও real-time database-এর জন্য backend/API এবং deployment config যোগ করতে হবে। AI background removal, AI document edge detection, true photo enhancement, DOCX fidelity conversion, passport-country validation, signature cleanup এবং advanced compression-এ নির্দিষ্ট AI/wasm processing integration প্রয়োজন; UI-তে দেখানো সব টুল এখনো বাস্তবায়িত নয়। এগুলোকে সক্রিয় বলে দাবি করা হয়নি।
+## Render-এ ডিপ্লয় করার নিয়ম (সুপারিশকৃত)
+Render-এ persistent Node.js সার্ভার, বড় ফাইল আপলোড (25 MB পর্যন্ত) এবং রিয়েল-টাইম SSE সরাসরি কাজ করে।
+1. GitHub রিপোজিটরি Render ড্যাশবোর্ডে **New → Web Service** (অথবা **Blueprint** `render.yaml`) হিসেবে যুক্ত করুন।
+2. Render স্বয়ংক্রিয়ভাবে নিচের সেটিংস ব্যবহার করবে:
+   - **Build Command:** `npm install && npm run build`
+   - **Start Command:** `npm start`
+   - **Health Check Path:** `/api/health`
+3. ডিপ্লয় শেষে লাইভ URL-এর `/upload` লিংক দিয়ে কাউন্টার QR প্রিন্ট করুন।
+
+## Vercel-এ ডিপ্লয় করার নিয়ম
+এই প্রজেক্টে [vercel.json](file:///f:/F-print/vercel.json) এবং [api/index.js](file:///f:/F-print/api/index.js) যুক্ত আছে:
+1. Vercel ড্যাশবোর্ডে GitHub রিপোজিটরি ইমপোর্ট করে Deploy দিন।
+2. **গুরুত্বপূর্ণ সীমাবদ্ধতা (Vercel Serverless):**
+   - Vercel Function-এ এক রিকোয়েস্টে সর্বোচ্চ প্রায় **4.5 MB** ফাইল আপলোড করা যায়।
+   - একাধিক serverless ইনস্ট্যান্সে অর্ডার ও ছোট ফাইল ধরে রাখতে Vercel-এর Environment Variables-এ `UPSTASH_REDIS_REST_URL` ও `UPSTASH_REDIS_REST_TOKEN` যুক্ত করুন (না দিলে `/tmp` সাময়িক মেমোরি ব্যবহার হবে)।
