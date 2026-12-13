@@ -1,0 +1,9 @@
+{
+  "name": "islam-medical-print-center",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {"dev":"vite --host 0.0.0.0","build":"vite build","preview":"vite preview --host 0.0.0.0"},
+  "dependencies": {"@vitejs/plugin-react":"latest","vite":"latest","react":"latest","react-dom":"latest","lucide-react":"^0.468.0","pdf-lib":"^1.17.1","pdfjs-dist":"^4.10.38","browser-image-compression":"^2.0.2"},
+  "devDependencies": {}
+}
