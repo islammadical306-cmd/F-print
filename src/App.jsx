@@ -116,38 +116,53 @@ export default function App() {
 
   useEffect(() => {
     if (portalMode) return undefined;
-    fetchState(false);
+    let activeFlag = true;
+    let es = null;
 
-    const es = new EventSource('/api/events');
-    es.addEventListener('connected', () => setLiveConnected(true));
-    es.onerror = () => setLiveConnected(false);
-
-    es.addEventListener('order_created', (ev) => {
-      const created = JSON.parse(ev.data);
-      if (!knownIdsRef.current.has(created.id)) {
-        knownIdsRef.current.add(created.id);
-        if (soundEnabledRef.current) {
-          playOrderChime();
-        }
-        showNotice(`নতুন অর্ডার এসেছে: ${created.token} (${created.customerName})`);
+    async function initSync() {
+      await fetchState(false);
+      if (!activeFlag) return;
+      // On Vercel serverless, use fast polling cleanly instead of long-lived SSE
+      if (runtime.platform === 'vercel') {
+        setLiveConnected(true);
+        return;
       }
-      fetchState(false);
-    });
-    es.addEventListener('order_updated', () => fetchState(false));
-    es.addEventListener('order_deleted', () => fetchState(false));
-    es.addEventListener('orders_cleared', () => fetchState(false));
-    es.addEventListener('settings_updated', (ev) => {
-      setSettings(JSON.parse(ev.data));
-    });
+      try {
+        es = new EventSource('/api/events');
+        es.addEventListener('connected', () => setLiveConnected(true));
+        es.onerror = () => setLiveConnected(false);
 
-    // Polling fallback (useful on serverless/Vercel)
-    const poll = setInterval(() => fetchState(true), 5000);
+        es.addEventListener('order_created', (ev) => {
+          const created = JSON.parse(ev.data);
+          if (!knownIdsRef.current.has(created.id)) {
+            knownIdsRef.current.add(created.id);
+            if (soundEnabledRef.current) {
+              playOrderChime();
+            }
+            showNotice(`নতুন অর্ডার এসেছে: ${created.token} (${created.customerName})`);
+          }
+          fetchState(false);
+        });
+        es.addEventListener('order_updated', () => fetchState(false));
+        es.addEventListener('order_deleted', () => fetchState(false));
+        es.addEventListener('orders_cleared', () => fetchState(false));
+        es.addEventListener('settings_updated', (ev) => {
+          setSettings(JSON.parse(ev.data));
+        });
+      } catch {
+        setLiveConnected(true);
+      }
+    }
+
+    initSync();
+    const poll = setInterval(() => fetchState(true), runtime.platform === 'vercel' ? 2500 : 5000);
 
     return () => {
-      es.close();
+      activeFlag = false;
+      es?.close();
       clearInterval(poll);
     };
-  }, [portalMode, fetchState, showNotice]);
+  }, [portalMode, runtime.platform, fetchState, showNotice]);
 
   async function saveSettings(patch) {
     const res = await fetch('/api/settings', {

@@ -13,6 +13,7 @@
     "preview": "node server/index.js"
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "@vitejs/plugin-react": "^4.3.4",
     "browser-image-compression": "^2.0.2",
     "express": "^4.21.2",

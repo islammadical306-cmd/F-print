@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { del as blobDel, get as blobGet, put as blobPut } from '@vercel/blob';
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const DATA_DIR =
@@ -10,6 +11,9 @@ const DATA_DIR =
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const ASSET_DIR = path.join(DATA_DIR, 'shop-assets');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
+
+const USE_BLOB = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+const BLOB_STATE_PATH = 'fprint/state.json';
 
 const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '';
 const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
@@ -140,9 +144,39 @@ async function upstashCmd(args) {
   return data.result;
 }
 
+async function readBlobBuffer(pathname) {
+  try {
+    const result = await blobGet(pathname, { access: 'private', useCache: false });
+    if (!result || result.statusCode !== 200 || !result.stream) return null;
+    const ab = await new Response(result.stream).arrayBuffer();
+    return { buffer: Buffer.from(ab), contentType: result.blob?.contentType || 'application/octet-stream' };
+  } catch {
+    return null;
+  }
+}
+
 async function loadState() {
-  if (initialized && !USE_UPSTASH) return memoryState;
+  if (initialized && !USE_BLOB && !USE_UPSTASH) return memoryState;
   await ensureDirs();
+
+  if (USE_BLOB) {
+    try {
+      const res = await readBlobBuffer(BLOB_STATE_PATH);
+      if (res) {
+        const parsed = JSON.parse(res.buffer.toString('utf8'));
+        memoryState = {
+          ...memoryState,
+          ...parsed,
+          settings: mergeSettings(parsed.settings),
+          orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+        };
+      }
+      initialized = true;
+      return memoryState;
+    } catch {
+      // Fallback to Upstash or local file
+    }
+  }
 
   if (USE_UPSTASH) {
     try {
@@ -184,6 +218,13 @@ function persistState() {
   writeQueue = writeQueue.then(async () => {
     await ensureDirs();
     const payload = JSON.stringify(memoryState, null, 2);
+    if (USE_BLOB) {
+      await blobPut(BLOB_STATE_PATH, payload, {
+        access: 'private',
+        allowOverwrite: true,
+        contentType: 'application/json',
+      });
+    }
     if (USE_UPSTASH) {
       try {
         await upstashCmd(['SET', 'fprint:state', payload]);
@@ -212,7 +253,11 @@ function rolloverDayIfNeeded() {
 }
 
 async function deleteStoredFiles(files = []) {
+  const blobPaths = [];
   for (const f of files) {
+    if (f.blobPathname) {
+      blobPaths.push(f.blobPathname);
+    }
     if (USE_UPSTASH) {
       upstashCmd(['DEL', `fprint:file:${f.id}`]).catch(() => {});
     }
@@ -220,6 +265,9 @@ async function deleteStoredFiles(files = []) {
       const target = path.join(UPLOAD_DIR, path.basename(f.storedName));
       await fs.unlink(target).catch(() => {});
     }
+  }
+  if (USE_BLOB && blobPaths.length > 0) {
+    await blobDel(blobPaths).catch(() => {});
   }
 }
 
@@ -331,8 +379,9 @@ export async function getSnapshot() {
     },
     runtime: {
       platform: IS_VERCEL ? 'vercel' : process.env.RENDER ? 'render' : 'node',
-      persistentStorage: USE_UPSTASH || !IS_VERCEL,
-      maxUploadMb: IS_VERCEL ? 4 : Number(process.env.MAX_FILE_SIZE_MB || 25),
+      persistentStorage: USE_BLOB || USE_UPSTASH || !IS_VERCEL,
+      useBlobClientUpload: USE_BLOB,
+      maxUploadMb: USE_BLOB ? 25 : IS_VERCEL ? 4 : Number(process.env.MAX_FILE_SIZE_MB || 25),
     },
   };
 }
@@ -480,6 +529,14 @@ export async function saveShopAsset(field, fileObj) {
   const fullPath = path.join(ASSET_DIR, storedName);
   await fs.writeFile(fullPath, fileObj.buffer);
 
+  if (USE_BLOB) {
+    await blobPut(`fprint/assets/${storedName}`, fileObj.buffer, {
+      access: 'private',
+      allowOverwrite: true,
+      contentType: fileObj.mimetype || 'image/png',
+    });
+  }
+
   if (USE_UPSTASH && fileObj.buffer.length <= 3 * 1024 * 1024) {
     try {
       await upstashCmd([
@@ -525,6 +582,12 @@ export async function readShopAsset(filename) {
         : 'image/jpeg';
     return { buffer, mimeType };
   }
+  if (USE_BLOB) {
+    const res = await readBlobBuffer(`fprint/assets/${safeName}`);
+    if (res) {
+      return { buffer: res.buffer, mimeType: res.contentType };
+    }
+  }
   if (USE_UPSTASH) {
     try {
       const raw = await upstashCmd(['GET', `fprint:asset:${safeName}`]);
@@ -541,12 +604,36 @@ export async function readShopAsset(filename) {
 
 export async function saveUploadedFile(fileObj) {
   await ensureDirs();
+  if (fileObj.blobPathname) {
+    const orig = fileObj.originalName || path.basename(fileObj.blobPathname);
+    return {
+      id: fileObj.id || crypto.randomUUID(),
+      originalName: orig,
+      mimeType: fileObj.mimeType || 'application/octet-stream',
+      size: Number(fileObj.size) || 0,
+      storedName: path.basename(fileObj.blobPathname),
+      blobPathname: fileObj.blobPathname,
+      ext: path.extname(orig).toLowerCase(),
+      deletedFromServer: false,
+    };
+  }
+
   const id = crypto.randomUUID();
   const safeExt = path.extname(fileObj.originalname || '').replace(/[^a-zA-Z0-9.]/g, '').slice(0, 10);
   const storedName = `${id}${safeExt}`;
   const fullPath = path.join(UPLOAD_DIR, storedName);
+  let blobPathname = '';
 
   await fs.writeFile(fullPath, fileObj.buffer);
+
+  if (USE_BLOB) {
+    const res = await blobPut(`fprint/uploads/${storedName}`, fileObj.buffer, {
+      access: 'private',
+      allowOverwrite: true,
+      contentType: fileObj.mimetype || 'application/octet-stream',
+    });
+    blobPathname = res.pathname;
+  }
 
   if (USE_UPSTASH && fileObj.buffer.length <= 3 * 1024 * 1024) {
     try {
@@ -568,7 +655,9 @@ export async function saveUploadedFile(fileObj) {
     mimeType: fileObj.mimetype || 'application/octet-stream',
     size: fileObj.size || fileObj.buffer.length,
     storedName,
+    blobPathname,
     ext: safeExt.toLowerCase(),
+    deletedFromServer: false,
   };
 }
 
@@ -579,10 +668,17 @@ export async function readOrderFile(orderId, fileId) {
   const fileMeta = order.files.find((f) => f.id === fileId);
   if (!fileMeta) return null;
 
-  const fullPath = path.join(UPLOAD_DIR, path.basename(fileMeta.storedName));
-  if (fsSync.existsSync(fullPath)) {
+  const fullPath = path.join(UPLOAD_DIR, path.basename(fileMeta.storedName || ''));
+  if (fileMeta.storedName && fsSync.existsSync(fullPath)) {
     const buffer = await fs.readFile(fullPath);
     return { meta: fileMeta, buffer };
+  }
+
+  if (USE_BLOB && fileMeta.blobPathname) {
+    const res = await readBlobBuffer(fileMeta.blobPathname);
+    if (res) {
+      return { meta: fileMeta, buffer: res.buffer };
+    }
   }
 
   if (USE_UPSTASH) {
@@ -597,6 +693,18 @@ export async function readOrderFile(orderId, fileId) {
   }
 
   return null;
+}
+
+export async function purgeOrderFile(orderId, fileId) {
+  await loadState();
+  const order = memoryState.orders.find((o) => o.id === orderId);
+  if (!order) return false;
+  const fileMeta = order.files.find((f) => f.id === fileId);
+  if (!fileMeta) return false;
+  await deleteStoredFiles([fileMeta]);
+  fileMeta.deletedFromServer = true;
+  await persistState();
+  return true;
 }
 
 export async function createOrder(payload, uploadedFiles) {
@@ -732,6 +840,11 @@ export async function updateOrder(orderId, patch) {
     if (prevStatus !== 'picked_up' && patch.status === 'picked_up') {
       memoryState.dailyCompletedCount += 1;
       memoryState.dailyCompletedRevenue += Number(next.price) || 0;
+    }
+
+    if (['picked_up', 'cancelled'].includes(patch.status) && next.files?.length) {
+      await deleteStoredFiles(next.files);
+      next.files = next.files.map((f) => ({ ...f, deletedFromServer: true }));
     }
   }
 

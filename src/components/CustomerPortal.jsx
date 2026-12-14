@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { PDFDocument } from 'pdf-lib';
+import { upload as uploadBlob } from '@vercel/blob/client';
 import {
   CheckCircle2,
   Clock3,
@@ -157,31 +158,33 @@ export default function CustomerPortal({ onSwitchToCounter }) {
     if (!activeOrder?.id) return undefined;
     const poll = setInterval(() => {
       fetchTrackedOrder(activeOrder.token, true);
-    }, 3500);
+    }, 3000);
 
-    let es;
-    try {
-      es = new EventSource('/api/events');
-      es.addEventListener('order_updated', (ev) => {
-        const updated = JSON.parse(ev.data);
-        if (updated.id === activeOrder.id) setActiveOrder(updated);
-      });
-      es.addEventListener('order_deleted', (ev) => {
-        const info = JSON.parse(ev.data);
-        if (info.id === activeOrder.id) {
-          setActiveOrder(null);
-          localStorage.removeItem('fprint_active_token');
-        }
-      });
-    } catch {
-      // Polling fallback
+    let es = null;
+    if (runtime.platform !== 'vercel') {
+      try {
+        es = new EventSource('/api/events');
+        es.addEventListener('order_updated', (ev) => {
+          const updated = JSON.parse(ev.data);
+          if (updated.id === activeOrder.id) setActiveOrder(updated);
+        });
+        es.addEventListener('order_deleted', (ev) => {
+          const info = JSON.parse(ev.data);
+          if (info.id === activeOrder.id) {
+            setActiveOrder(null);
+            localStorage.removeItem('fprint_active_token');
+          }
+        });
+      } catch {
+        // Polling handles updates
+      }
     }
 
     return () => {
       clearInterval(poll);
       es?.close();
     };
-  }, [activeOrder?.id, activeOrder?.token]);
+  }, [activeOrder?.id, activeOrder?.token, runtime.platform]);
 
   async function detectTotalPages(fileList) {
     let total = 0;
@@ -234,7 +237,7 @@ export default function CustomerPortal({ onSwitchToCounter }) {
     [shop, serviceType, studioPackage, copies, pageCount, colorMode, paperSize, bindingType, editAndPrint, files.length]
   );
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
     if (!files.length) {
       setError('আগে প্রিন্ট করার ফাইল নির্বাচন করুন।');
@@ -243,6 +246,73 @@ export default function CustomerPortal({ onSwitchToCounter }) {
     setError('');
     setUploading(true);
     setProgress(0);
+
+    if (runtime.useBlobClientUpload) {
+      try {
+        const blobFiles = [];
+        const totalBytes = files.reduce((s, f) => s + f.size, 0) || 1;
+        let uploadedBytes = 0;
+
+        for (const f of files) {
+          const safeName = (f.name || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+          const blob = await uploadBlob(`fprint/uploads/${Date.now()}-${safeName}`, f, {
+            access: 'private',
+            handleUploadUrl: '/api/blob/upload',
+            contentType: f.type || 'application/octet-stream',
+            multipart: f.size > 4 * 1024 * 1024,
+            onUploadProgress: (ev) => {
+              const pct = Math.min(98, Math.round(((uploadedBytes + ev.loaded) / totalBytes) * 100));
+              setProgress(pct);
+            },
+          });
+          uploadedBytes += f.size;
+          blobFiles.push({
+            originalName: f.name,
+            mimeType: f.type || 'application/octet-stream',
+            size: f.size,
+            blobPathname: blob.pathname,
+          });
+        }
+
+        setProgress(99);
+        const resp = await fetch('/api/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            customerName,
+            customerPhone,
+            serviceType,
+            studioPackage,
+            copies,
+            pageCount,
+            colorMode,
+            paperSize,
+            sides,
+            bindingType,
+            editAndPrint,
+            paymentMethod,
+            paymentTrxId,
+            notes,
+            blobFiles,
+          }),
+        });
+        const res = await resp.json();
+        setUploading(false);
+        if (resp.ok && res.order) {
+          setActiveOrder(res.order);
+          localStorage.setItem('fprint_active_token', res.order.token);
+          setFiles([]);
+          setNotes('');
+          setPaymentTrxId('');
+        } else {
+          setError(res.error || 'ফাইল পাঠানো যায়নি।');
+        }
+      } catch (err) {
+        setUploading(false);
+        setError(err?.message || 'ফাইল আপলোডের সময় সমস্যা হয়েছে।');
+      }
+      return;
+    }
 
     const fd = new FormData();
     files.forEach((f) => fd.append('files', f));

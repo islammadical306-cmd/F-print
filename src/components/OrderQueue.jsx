@@ -221,39 +221,51 @@ export default function OrderQueue({
                           <span className="fname">{f.originalName}</span>
                           <small>{(f.size / 1024).toFixed(0)} KB</small>
                           <div className="file-actions">
-                            <button
-                              type="button"
-                              onClick={() => setPreview({ url: fileUrl, file: f, order: o })}
-                              title="প্রিভিউ ও প্রিন্ট"
-                            >
-                              <Eye size={14} /> দেখুন
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-print"
-                              onClick={() => printFileUrl(fileUrl)}
-                              title="সরাসরি প্রিন্ট"
-                            >
-                              <Printer size={14} /> প্রিন্ট
-                            </button>
-                            <a href={`${fileUrl}?download=1`} download={f.originalName}>
-                              <Download size={14} /> সেভ
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => onOpenFileInTools(fileUrl, f)}
-                              title="PDF/ছবি টুলে এডিট করুন"
-                            >
-                              <WandSparkles size={14} /> টুলস
-                            </button>
-                            {f.mimeType?.startsWith('image/') && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenFileInTools(fileUrl, f, 'straighten')}
-                                title="বাঁকা ছবি সোজা ও ক্রপ করুন"
-                              >
-                                সোজা করুন
-                              </button>
+                            {f.deletedFromServer ? (
+                              <span className="pin-pill">ডাউনলোড সম্পন্ন (সার্ভার থেকে মুছে ফেলা হয়েছে)</span>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setPreview({ url: fileUrl, file: f, order: o })}
+                                  title="প্রিভিউ ও প্রিন্ট"
+                                >
+                                  <Eye size={14} /> দেখুন
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-print"
+                                  onClick={() => printFileUrl(fileUrl)}
+                                  title="সরাসরি প্রিন্ট"
+                                >
+                                  <Printer size={14} /> প্রিন্ট
+                                </button>
+                                <a
+                                  href={`${fileUrl}?download=1`}
+                                  download={f.originalName}
+                                  onClick={() => {
+                                    setTimeout(() => onNotify('ফাইল ডাউনলোড হয়েছে এবং সার্ভার থেকে মুছে ফেলা হয়েছে।'), 1200);
+                                  }}
+                                >
+                                  <Download size={14} /> সেভ
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenFileInTools(fileUrl, f)}
+                                  title="PDF/ছবি টুলে এডিট করুন"
+                                >
+                                  <WandSparkles size={14} /> টুলস
+                                </button>
+                                {f.mimeType?.startsWith('image/') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenFileInTools(fileUrl, f, 'straighten')}
+                                    title="বাঁকা ছবি সোজা ও ক্রপ করুন"
+                                  >
+                                    সোজা করুন
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>

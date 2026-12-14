@@ -1,5 +1,6 @@
 import express from 'express';
 import multer from 'multer';
+import { handleUpload } from '@vercel/blob/client';
 import {
   clearCompletedOrders,
   cleanupExpiredOrders,
@@ -7,6 +8,7 @@ import {
   deleteOrder,
   getOrderByTokenOrId,
   getSnapshot,
+  purgeOrderFile,
   readOrderFile,
   readShopAsset,
   saveShopAsset,
@@ -15,7 +17,8 @@ import {
 } from './store.js';
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
-const MAX_FILE_SIZE_MB = IS_VERCEL ? 4 : Number(process.env.MAX_FILE_SIZE_MB || 25);
+const USE_BLOB = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+const MAX_FILE_SIZE_MB = USE_BLOB ? 25 : IS_VERCEL ? 4 : Number(process.env.MAX_FILE_SIZE_MB || 25);
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -135,9 +138,41 @@ export function createApp() {
     }
   });
 
-  app.post('/api/orders', upload.array('files', 5), async (req, res, next) => {
+  app.post('/api/blob/upload', async (req, res, next) => {
     try {
-      const files = req.files || [];
+      const jsonResponse = await handleUpload({
+        body: req.body,
+        request: req,
+        onBeforeGenerateToken: async (pathname) => {
+          if (!pathname.startsWith('fprint/uploads/')) {
+            throw new Error('Invalid upload path');
+          }
+          return {
+            maximumSizeInBytes: 25 * 1024 * 1024,
+            addRandomSuffix: true,
+          };
+        },
+        onUploadCompleted: async () => {},
+      });
+      res.json(jsonResponse);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/orders', (req, res, next) => {
+    if (req.is('application/json')) {
+      return next();
+    }
+    return upload.array('files', 5)(req, res, next);
+  }, async (req, res, next) => {
+    try {
+      const files =
+        req.files && req.files.length
+          ? req.files
+          : Array.isArray(req.body?.blobFiles)
+          ? req.body.blobFiles
+          : [];
       if (!files.length) {
         return res.status(400).json({ ok: false, error: 'অন্তত একটি ফাইল নির্বাচন করুন।' });
       }
@@ -247,10 +282,15 @@ startxref
     try {
       const result = await readOrderFile(req.params.orderId, req.params.fileId);
       if (!result) {
-        return res.status(404).json({ ok: false, error: 'ফাইল পাওয়া যায়নি বা মুছে ফেলা হয়েছে।' });
+        return res.status(404).json({ ok: false, error: 'ফাইল পাওয়া যায়নি বা ডাউনলোডের পর মুছে ফেলা হয়েছে।' });
       }
       const { meta, buffer } = result;
-      const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+      const isDownload = req.query.download === '1';
+      if (isDownload) {
+        // Purge from Vercel Blob / server storage immediately once read into response buffer
+        await purgeOrderFile(req.params.orderId, req.params.fileId);
+      }
+      const disposition = isDownload ? 'attachment' : 'inline';
       const encoded = encodeURIComponent(meta.originalName || 'file');
       res.setHeader('Content-Type', meta.mimeType || 'application/octet-stream');
       res.setHeader(
