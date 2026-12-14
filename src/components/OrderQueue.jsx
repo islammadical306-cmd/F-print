@@ -178,9 +178,22 @@ export default function OrderQueue({
                     {o.customerPhone && <span> · {o.customerPhone}</span>}
                     <span className="specs">
                       {' '}
-                      · {o.copies} কপি · {o.colorMode === 'color' ? 'রঙিন' : 'সাদাকালো'} · {o.paperSize} ·{' '}
-                      {o.sides === 'double' ? 'উভয় পিঠ' : 'এক পিঠ'}
+                      ·{' '}
+                      {o.serviceType === 'photo_studio'
+                        ? `ফটো স্টুডিও (${o.studioPackage || 'passport4'}) · ${o.copies} সেট`
+                        : `${o.copies} কপি (${o.pageCount || 1} পাতা) · ${o.colorMode === 'color' ? 'রঙিন' : 'সাদাকালো'} · ${o.paperSize} · ${o.sides === 'double' ? 'উভয় পিঠ' : 'এক পিঠ'}`}
                     </span>
+                    {o.bindingType && o.bindingType !== 'none' && (
+                      <span className="pin-pill"> বাইন্ডিং: {o.bindingType}</span>
+                    )}
+                    {o.editAndPrint && <span className="pin-pill"> Edit &amp; Print</span>}
+                    {o.paymentMethod && o.paymentMethod !== 'cash' && (
+                      <span className="pin-pill">
+                        {' '}
+                        {o.paymentMethod.toUpperCase()}
+                        {o.paymentTrxId ? `: ${o.paymentTrxId}` : ''}
+                      </span>
+                    )}
                   </div>
 
                   {o.notes && <div className="order-note">নোট: {o.notes}</div>}
@@ -219,6 +232,15 @@ export default function OrderQueue({
                             >
                               <WandSparkles size={14} /> টুলস
                             </button>
+                            {f.mimeType?.startsWith('image/') && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenFileInTools(fileUrl, f, 'straighten')}
+                                title="বাঁকা ছবি সোজা ও ক্রপ করুন"
+                              >
+                                সোজা করুন
+                              </button>
+                            )}
                           </div>
                         </div>
                       );

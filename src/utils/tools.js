@@ -38,6 +38,7 @@ export const TOOLS = [
   ['দেশভিত্তিক পাসপোর্ট ও ভিসা ছবি', 'BD / Schengen / USA / Stamp মাপ', 'passport', 'ছবি স্টুডিও'],
   ['প্রিন্টের জন্য ছবি ডুপ্লিকেটর', 'এক A4 পাতায় একাধিক কপি শিট বানান', 'duplicate', 'প্রিন্ট শপ'],
   ['ব্যাকগ্রাউন্ড রিমুভার', 'ছবির একরঙা ব্যাকগ্রাউন্ড স্বচ্ছ (PNG) করুন', 'bgremove', 'ছবি স্টুডিও'],
+  ['ছবি সোজা ও পার্সপেক্টিভ ফিক্স', 'বাঁকা-তেরা ছবি বা ডকুমেন্ট সোজা ও ক্রপ করুন', 'straighten', 'ছবি স্টুডিও'],
   ['সাদাকালো ফটোকপি ক্লিনার', 'ছবিকে পরিষ্কার সাদা-কালো প্রিন্ট করুন', 'clean', 'ছবি স্টুডিও'],
   ['ফটো এনহ্যান্সার ও শার্পনার', 'ছবি উজ্জ্বল ও স্পষ্ট করুন', 'enhance', 'ছবি স্টুডিও'],
   ['সিগনেচার বিল্ডার ও ক্লিনার', 'স্বাক্ষর আঁকুন বা সাদা ব্যাকগ্রাউন্ড মুছুন', 'signature', 'ছবি স্টুডিও'],
@@ -230,9 +231,197 @@ function removeUniformBackground(ctx, width, height, tolerance = 38) {
   ctx.putImageData(imgData, 0, 0);
 }
 
+function solveLinearSystem(A, b) {
+  const n = b.length;
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < n; col += 1) {
+    let maxRow = col;
+    for (let r = col + 1; r < n; r += 1) {
+      if (Math.abs(M[r][col]) > Math.abs(M[maxRow][col])) maxRow = r;
+    }
+    [M[col], M[maxRow]] = [M[maxRow], M[col]];
+    const pivot = M[col][col];
+    if (Math.abs(pivot) < 1e-10) throw new Error('কোণাগুলো সঠিক অবস্থানে দিন।');
+    for (let j = col; j <= n; j += 1) M[col][j] /= pivot;
+    for (let r = 0; r < n; r += 1) {
+      if (r === col) continue;
+      const factor = M[r][col];
+      for (let j = col; j <= n; j += 1) M[r][j] -= factor * M[col][j];
+    }
+  }
+  return M.map((row) => row[n]);
+}
+
+function computeHomography(dstPts, srcPts) {
+  const A = [];
+  const b = [];
+  for (let i = 0; i < 4; i += 1) {
+    const [u, v] = dstPts[i];
+    const [x, y] = srcPts[i];
+    A.push([u, v, 1, 0, 0, 0, -x * u, -x * v]);
+    b.push(x);
+    A.push([0, 0, 0, u, v, 1, -y * u, -y * v]);
+    b.push(y);
+  }
+  return solveLinearSystem(A, b);
+}
+
+export async function straightenImageToCanvas(file, opts = {}) {
+  const img = await fileToCanvasImage(file);
+  const {
+    mode = 'rotate',
+    fineAngle = 0,
+    baseRotation = 0,
+    flipH = false,
+    flipV = false,
+    bwClean = false,
+    threshold = 152,
+    corners = null, // [{x,y}, {x,y}, {x,y}, {x,y}] normalized 0..1: TL, TR, BR, BL
+  } = opts;
+
+  // Step 1: Draw original image to source canvas (capped at 1800px for speed & quality)
+  const scale = Math.min(1, 1800 / Math.max(img.width, img.height));
+  const sw = Math.max(1, Math.round(img.width * scale));
+  const sh = Math.max(1, Math.round(img.height * scale));
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = sw;
+  srcCanvas.height = sh;
+  const sctx = srcCanvas.getContext('2d');
+  sctx.fillStyle = '#ffffff';
+  sctx.fillRect(0, 0, sw, sh);
+  sctx.drawImage(img, 0, 0, sw, sh);
+
+  let outCanvas;
+
+  if (mode === 'perspective' && Array.isArray(corners) && corners.length === 4) {
+    const pts = corners.map((c) => [c.x * sw, c.y * sh]);
+    const wTop = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+    const wBot = Math.hypot(pts[2][0] - pts[3][0], pts[2][1] - pts[3][1]);
+    const hLeft = Math.hypot(pts[3][0] - pts[0][0], pts[3][1] - pts[0][1]);
+    const hRight = Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]);
+    let outW = Math.max(80, Math.round(Math.max(wTop, wBot)));
+    let outH = Math.max(80, Math.round(Math.max(hLeft, hRight)));
+    const outScale = Math.min(1, 1600 / Math.max(outW, outH));
+    outW = Math.round(outW * outScale);
+    outH = Math.round(outH * outScale);
+
+    const h = computeHomography(
+      [
+        [0, 0],
+        [outW - 1, 0],
+        [outW - 1, outH - 1],
+        [0, outH - 1],
+      ],
+      pts
+    );
+
+    const srcData = sctx.getImageData(0, 0, sw, sh).data;
+    outCanvas = document.createElement('canvas');
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const octx = outCanvas.getContext('2d');
+    const dstImg = octx.createImageData(outW, outH);
+    const dst = dstImg.data;
+
+    for (let v = 0; v < outH; v += 1) {
+      for (let u = 0; u < outW; u += 1) {
+        const denom = h[6] * u + h[7] * v + 1;
+        const x = (h[0] * u + h[1] * v + h[2]) / denom;
+        const y = (h[3] * u + h[4] * v + h[5]) / denom;
+        const di = (v * outW + u) * 4;
+
+        if (x >= 0 && x < sw - 1 && y >= 0 && y < sh - 1) {
+          const x0 = Math.floor(x);
+          const y0 = Math.floor(y);
+          const dx = x - x0;
+          const dy = y - y0;
+          const i00 = (y0 * sw + x0) * 4;
+          const i10 = i00 + 4;
+          const i01 = i00 + sw * 4;
+          const i11 = i01 + 4;
+          for (let c = 0; c < 3; c += 1) {
+            dst[di + c] = Math.round(
+              srcData[i00 + c] * (1 - dx) * (1 - dy) +
+                srcData[i10 + c] * dx * (1 - dy) +
+                srcData[i01 + c] * (1 - dx) * dy +
+                srcData[i11 + c] * dx * dy
+            );
+          }
+          dst[di + 3] = 255;
+        } else {
+          dst[di] = 255;
+          dst[di + 1] = 255;
+          dst[di + 2] = 255;
+          dst[di + 3] = 255;
+        }
+      }
+    }
+    octx.putImageData(dstImg, 0, 0);
+  } else {
+    const totalDeg = (Number(baseRotation) || 0) + (Number(fineAngle) || 0);
+    const rad = (totalDeg * Math.PI) / 180;
+    const absCos = Math.abs(Math.cos(rad));
+    const absSin = Math.abs(Math.sin(rad));
+    const outW = Math.max(1, Math.round(sw * absCos + sh * absSin));
+    const outH = Math.max(1, Math.round(sw * absSin + sh * absCos));
+
+    outCanvas = document.createElement('canvas');
+    outCanvas.width = outW;
+    outCanvas.height = outH;
+    const octx = outCanvas.getContext('2d');
+    octx.fillStyle = '#ffffff';
+    octx.fillRect(0, 0, outW, outH);
+    octx.translate(outW / 2, outH / 2);
+    octx.rotate(rad);
+    octx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+    octx.drawImage(srcCanvas, -sw / 2, -sh / 2);
+  }
+
+  if (bwClean) {
+    const octx = outCanvas.getContext('2d');
+    applyThresholdScan(octx, outCanvas.width, outCanvas.height, Number(threshold) || 152);
+  }
+
+  return outCanvas;
+}
+
 export async function processToolFiles(toolId, files, opts = {}) {
   const outputs = [];
   const baseName = files[0]?.name ? files[0].name.replace(/\.[^.]+$/, '') : 'output';
+
+  if (toolId === 'straighten') {
+    const f = files[0];
+    if (!f || !f.type.startsWith('image/')) {
+      throw new Error('সোজা করার জন্য একটি ছবি ফাইল দিন।');
+    }
+    const canvas = await straightenImageToCanvas(f, opts);
+    if (opts.exportPdf) {
+      const { bytes } = await canvasToBytes(canvas, 'image/jpeg', 0.93);
+      const pdf = await PDFDocument.create();
+      const jpg = await pdf.embedJpg(bytes);
+      const page = pdf.addPage([595.28, 841.89]);
+      const sc = Math.min(555 / jpg.width, 801 / jpg.height);
+      page.drawImage(jpg, {
+        x: (595.28 - jpg.width * sc) / 2,
+        y: (841.89 - jpg.height * sc) / 2,
+        width: jpg.width * sc,
+        height: jpg.height * sc,
+      });
+      outputs.push({
+        name: `${baseName}-straightened.pdf`,
+        bytes: await pdf.save(),
+        type: 'application/pdf',
+      });
+    } else {
+      const { bytes } = await canvasToBytes(canvas, 'image/jpeg', 0.94);
+      outputs.push({
+        name: `${baseName}-straightened.jpg`,
+        bytes,
+        type: 'image/jpeg',
+      });
+    }
+    return { outputs };
+  }
 
   if (toolId === 'merge' || toolId === 'imgpdf') {
     const pdf = await PDFDocument.create();

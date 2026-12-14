@@ -133,7 +133,7 @@ export function StandeePosterView({ settings }) {
         </div>
 
         <div className="poster-footer">
-          সাদাকালো: ৳{settings.bwPrice}/পাতা · রঙিন: ৳{settings.colorPrice}/পাতা · অটো-ডিলিট সুরক্ষা সক্রিয়
+          সাদাকালো A4: ৳{settings.rates?.bwA4 ?? settings.bwPrice}/পাতা · রঙিন A4: ৳{settings.rates?.colorA4 ?? settings.colorPrice}/পাতা · Legal: ৳{settings.rates?.legalSheet ?? 3} · অটো-ডিলিট সুরক্ষা সক্রিয়
         </div>
       </div>
     </section>

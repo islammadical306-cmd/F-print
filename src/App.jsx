@@ -196,7 +196,7 @@ export default function App() {
     }
   }
 
-  async function openOrderFileInTools(fileUrl, fileMeta) {
+  async function openOrderFileInTools(fileUrl, fileMeta, targetTool = null) {
     try {
       const res = await fetch(fileUrl);
       const blob = await res.blob();
@@ -205,7 +205,7 @@ export default function App() {
       });
       setPreloadedFile(file);
       setActive('পিডিএফ ও কনভার্টার টুলস');
-      setSelectedTool(file.type === 'application/pdf' ? 'split' : 'clean');
+      setSelectedTool(targetTool || (file.type === 'application/pdf' ? 'split' : 'straighten'));
       showNotice(`${file.name} টুলকিটে লোড হয়েছে।`);
     } catch {
       showNotice('ফাইলটি টুলকিটে লোড করা যায়নি।');
@@ -368,7 +368,12 @@ export default function App() {
         )}
 
         {active === 'আমার দোকান' && !selectedTool && (
-          <MyShopView settings={settings} onSaveSettings={saveSettings} />
+          <MyShopView
+            settings={settings}
+            onSaveSettings={saveSettings}
+            onSettingsSync={setSettings}
+            onNotify={showNotice}
+          />
         )}
 
         {active === 'বিশ্লেষণ' && !selectedTool && (

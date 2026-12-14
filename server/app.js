@@ -8,6 +8,8 @@ import {
   getOrderByTokenOrId,
   getSnapshot,
   readOrderFile,
+  readShopAsset,
+  saveShopAsset,
   updateOrder,
   updateSettings,
 } from './store.js';
@@ -87,6 +89,34 @@ export function createApp() {
       const settings = await updateSettings(req.body || {});
       broadcastEvent('settings_updated', settings);
       res.json({ ok: true, settings });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/shop/upload-asset', upload.single('file'), async (req, res, next) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ ok: false, error: 'ফাইল নির্বাচন করুন।' });
+      }
+      const field = req.body?.field;
+      const result = await saveShopAsset(field, req.file);
+      broadcastEvent('settings_updated', result.settings);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/shop/assets/:filename', async (req, res, next) => {
+    try {
+      const asset = await readShopAsset(req.params.filename);
+      if (!asset) {
+        return res.status(404).json({ ok: false, error: 'ডকুমেন্ট পাওয়া যায়নি।' });
+      }
+      res.setHeader('Content-Type', asset.mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(asset.buffer);
     } catch (err) {
       next(err);
     }

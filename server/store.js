@@ -8,27 +8,80 @@ const DATA_DIR =
   process.env.DATA_DIR ||
   (IS_VERCEL ? '/tmp/f-print-data' : path.join(process.cwd(), 'data'));
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+const ASSET_DIR = path.join(DATA_DIR, 'shop-assets');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 
 const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '';
 const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
 const USE_UPSTASH = Boolean(UPSTASH_URL && UPSTASH_TOKEN);
 
+export const DEFAULT_RATES = {
+  bwA4: 15,
+  colorA4: 20,
+  legalSheet: 3,
+  a3Sheet: 15,
+  photoStudioActive: true,
+  photoStudio: {
+    passport4: 30,
+    passport8: 50,
+    stamp4: 20,
+    photo4R: 20,
+    a4PhotoSheet: 60,
+  },
+  bindingActive: true,
+  binding: {
+    spiral: 30,
+    tape: 20,
+    hardcover: 300,
+  },
+  editFeeActive: true,
+  baseEditFee: 30,
+  bulkDiscountActive: true,
+  bulkDiscount: {
+    tier1MinPages: 50,
+    tier1Percent: 10,
+    tier2MinPages: 100,
+    tier2Percent: 15,
+  },
+};
+
+export const DEFAULT_PAYMENTS = {
+  bkashActive: true,
+  bkashNumber: '',
+  bkashType: 'Personal',
+  nagadActive: true,
+  nagadNumber: '',
+  nagadType: 'Personal',
+  paymentNote: 'প্রিন্ট অর্ডার পাঠানোর পর bKash/Nagad অথবা কাউন্টারে নগদ পেমেন্ট করতে পারবেন।',
+};
+
 const DEFAULT_SETTINGS = {
   shopName: 'ইসলাম মেডিকেল এন্ড ই-সেন্টার',
   tagline: 'প্রিন্ট ও ডিজিটাল সার্ভিস',
   phone: '',
   address: '',
+  hours: 'সকাল ৮:০০ - রাত ১০:০০',
   isOpen: true,
   autoDeleteMinutes: 15,
-  bwPrice: 3,
-  colorPrice: 10,
+  bwPrice: 15,
+  colorPrice: 20,
   soundEnabled: true,
   publicBaseUrl: '',
+  verificationStatus: 'PENDING VERIFICATION',
+  ownerName: '',
+  ownerNidNumber: '',
+  tradeLicenseNumber: '',
+  shopLogoUrl: '',
+  shopBannerUrl: '',
+  tradeLicenseScanUrl: '',
+  ownerNidFrontUrl: '',
+  ownerNidBackUrl: '',
+  rates: structuredClone(DEFAULT_RATES),
+  payments: structuredClone(DEFAULT_PAYMENTS),
 };
 
 let memoryState = {
-  settings: { ...DEFAULT_SETTINGS },
+  settings: structuredClone(DEFAULT_SETTINGS),
   tokenDate: new Date().toISOString().slice(0, 10),
   tokenSeq: 0,
   orders: [],
@@ -44,8 +97,32 @@ function todayKey() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function mergeSettings(raw = {}) {
+  const r = raw.rates || {};
+  const p = raw.payments || {};
+  const merged = {
+    ...structuredClone(DEFAULT_SETTINGS),
+    ...raw,
+    rates: {
+      ...structuredClone(DEFAULT_RATES),
+      ...r,
+      photoStudio: { ...DEFAULT_RATES.photoStudio, ...(r.photoStudio || {}) },
+      binding: { ...DEFAULT_RATES.binding, ...(r.binding || {}) },
+      bulkDiscount: { ...DEFAULT_RATES.bulkDiscount, ...(r.bulkDiscount || {}) },
+    },
+    payments: {
+      ...structuredClone(DEFAULT_PAYMENTS),
+      ...p,
+    },
+  };
+  merged.bwPrice = Number(merged.rates.bwA4) || 15;
+  merged.colorPrice = Number(merged.rates.colorA4) || 20;
+  return merged;
+}
+
 async function ensureDirs() {
   await fs.mkdir(UPLOAD_DIR, { recursive: true });
+  await fs.mkdir(ASSET_DIR, { recursive: true });
 }
 
 async function upstashCmd(args) {
@@ -57,9 +134,7 @@ async function upstashCmd(args) {
     },
     body: JSON.stringify(args),
   });
-  if (!res.ok) {
-    throw new Error(`Upstash error: ${res.status}`);
-  }
+  if (!res.ok) throw new Error(`Upstash error: ${res.status}`);
   const data = await res.json();
   return data.result;
 }
@@ -76,14 +151,14 @@ async function loadState() {
         memoryState = {
           ...memoryState,
           ...parsed,
-          settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+          settings: mergeSettings(parsed.settings),
           orders: Array.isArray(parsed.orders) ? parsed.orders : [],
         };
       }
       initialized = true;
       return memoryState;
     } catch {
-      // Fallback to local state file if Upstash is temporarily unavailable
+      // Fallback to local state file
     }
   }
 
@@ -93,11 +168,11 @@ async function loadState() {
     memoryState = {
       ...memoryState,
       ...parsed,
-      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+      settings: mergeSettings(parsed.settings),
       orders: Array.isArray(parsed.orders) ? parsed.orders : [],
     };
   } catch {
-    // First boot: keep defaults
+    // First boot
   }
 
   initialized = true;
@@ -147,6 +222,67 @@ async function deleteStoredFiles(files = []) {
   }
 }
 
+export function computeOrderBreakdown(settings, input = {}) {
+  const rates = settings?.rates || DEFAULT_RATES;
+  const copies = Math.max(1, Math.min(500, Number(input.copies) || 1));
+  const pageCount = Math.max(1, Math.min(2000, Number(input.pageCount) || 1));
+  const fileCount = Math.max(1, Number(input.fileCount) || 1);
+  const serviceType =
+    input.serviceType === 'photo_studio' && rates.photoStudioActive
+      ? 'photo_studio'
+      : 'normal';
+
+  let printSubtotal = 0;
+  let discountPercent = 0;
+  let discountAmount = 0;
+
+  if (serviceType === 'photo_studio') {
+    const pkg = input.studioPackage || 'passport4';
+    const pkgRate = Number(rates.photoStudio?.[pkg] ?? 30);
+    printSubtotal = pkgRate * copies;
+  } else {
+    const paper = input.paperSize || 'A4';
+    const color = input.colorMode === 'color';
+    let unit = color ? Number(rates.colorA4) : Number(rates.bwA4);
+    if (paper === 'Legal') unit = Number(rates.legalSheet);
+    if (paper === 'A3') unit = Number(rates.a3Sheet);
+    const totalPages = copies * pageCount;
+    printSubtotal = unit * totalPages;
+
+    if (rates.bulkDiscountActive) {
+      const bd = rates.bulkDiscount || DEFAULT_RATES.bulkDiscount;
+      if (totalPages >= Number(bd.tier2MinPages || 100)) {
+        discountPercent = Number(bd.tier2Percent || 0);
+      } else if (totalPages >= Number(bd.tier1MinPages || 50)) {
+        discountPercent = Number(bd.tier1Percent || 0);
+      }
+      discountAmount = Math.round((printSubtotal * discountPercent) / 100);
+    }
+  }
+
+  let bindingFee = 0;
+  if (rates.bindingActive && input.bindingType && input.bindingType !== 'none') {
+    bindingFee = Number(rates.binding?.[input.bindingType] || 0);
+  }
+
+  let editFee = 0;
+  const editAndPrint = Boolean(input.editAndPrint) && Boolean(rates.editFeeActive);
+  if (editAndPrint) {
+    editFee = Number(rates.baseEditFee || 0) * fileCount;
+  }
+
+  const total = Math.max(0, printSubtotal - discountAmount + bindingFee + editFee);
+  return {
+    serviceType,
+    printSubtotal,
+    discountPercent,
+    discountAmount,
+    bindingFee,
+    editFee,
+    total,
+  };
+}
+
 export async function cleanupExpiredOrders() {
   await loadState();
   const mins = Number(memoryState.settings.autoDeleteMinutes || 0);
@@ -176,7 +312,7 @@ export async function getSnapshot() {
   await cleanupExpiredOrders();
   rolloverDayIfNeeded();
   return {
-    settings: { ...memoryState.settings },
+    settings: mergeSettings(memoryState.settings),
     orders: memoryState.orders,
     stats: {
       pendingCount: memoryState.orders.filter(
@@ -200,47 +336,205 @@ export async function getSnapshot() {
   };
 }
 
+function numInRange(val, fallback, min = 0, max = 100000) {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+}
+
 export async function updateSettings(patch) {
   await loadState();
-  const next = { ...memoryState.settings };
-  if (typeof patch.shopName === 'string' && patch.shopName.trim()) {
-    next.shopName = patch.shopName.trim().slice(0, 80);
-  }
-  if (typeof patch.tagline === 'string') {
-    next.tagline = patch.tagline.trim().slice(0, 80);
-  }
-  if (typeof patch.phone === 'string') {
-    next.phone = patch.phone.trim().slice(0, 30);
-  }
-  if (typeof patch.address === 'string') {
-    next.address = patch.address.trim().slice(0, 160);
-  }
-  if (typeof patch.isOpen === 'boolean') {
-    next.isOpen = patch.isOpen;
-  }
-  if (patch.autoDeleteMinutes !== undefined) {
-    const mins = Number(patch.autoDeleteMinutes);
-    if ([0, 15, 30, 60, 120].includes(mins)) {
-      next.autoDeleteMinutes = mins;
+  const next = mergeSettings(memoryState.settings);
+
+  const strFields = [
+    ['shopName', 80, true],
+    ['tagline', 80, false],
+    ['phone', 30, false],
+    ['address', 160, false],
+    ['hours', 100, false],
+    ['publicBaseUrl', 200, false],
+    ['ownerName', 80, false],
+    ['ownerNidNumber', 40, false],
+    ['tradeLicenseNumber', 60, false],
+  ];
+  for (const [k, maxLen, nonEmpty] of strFields) {
+    if (typeof patch[k] === 'string') {
+      const val = patch[k].trim().slice(0, maxLen);
+      if (!nonEmpty || val) next[k] = val;
     }
   }
-  if (patch.bwPrice !== undefined) {
-    const v = Number(patch.bwPrice);
-    if (Number.isFinite(v) && v >= 0 && v <= 1000) next.bwPrice = v;
+
+  if (typeof patch.isOpen === 'boolean') next.isOpen = patch.isOpen;
+  if (typeof patch.soundEnabled === 'boolean') next.soundEnabled = patch.soundEnabled;
+
+  if (patch.autoDeleteMinutes !== undefined) {
+    const mins = Number(patch.autoDeleteMinutes);
+    if ([0, 15, 30, 60, 120].includes(mins)) next.autoDeleteMinutes = mins;
   }
-  if (patch.colorPrice !== undefined) {
-    const v = Number(patch.colorPrice);
-    if (Number.isFinite(v) && v >= 0 && v <= 1000) next.colorPrice = v;
+
+  if (
+    ['PENDING VERIFICATION', 'SUBMITTED', 'VERIFIED'].includes(patch.verificationStatus)
+  ) {
+    next.verificationStatus = patch.verificationStatus;
   }
-  if (typeof patch.soundEnabled === 'boolean') {
-    next.soundEnabled = patch.soundEnabled;
+
+  if (patch.rates && typeof patch.rates === 'object') {
+    const r = patch.rates;
+    next.rates.bwA4 = numInRange(r.bwA4, next.rates.bwA4);
+    next.rates.colorA4 = numInRange(r.colorA4, next.rates.colorA4);
+    next.rates.legalSheet = numInRange(r.legalSheet, next.rates.legalSheet);
+    next.rates.a3Sheet = numInRange(r.a3Sheet, next.rates.a3Sheet);
+    if (typeof r.photoStudioActive === 'boolean') {
+      next.rates.photoStudioActive = r.photoStudioActive;
+    }
+    if (r.photoStudio && typeof r.photoStudio === 'object') {
+      for (const k of ['passport4', 'passport8', 'stamp4', 'photo4R', 'a4PhotoSheet']) {
+        next.rates.photoStudio[k] = numInRange(r.photoStudio[k], next.rates.photoStudio[k]);
+      }
+    }
+    if (typeof r.bindingActive === 'boolean') {
+      next.rates.bindingActive = r.bindingActive;
+    }
+    if (r.binding && typeof r.binding === 'object') {
+      for (const k of ['spiral', 'tape', 'hardcover']) {
+        next.rates.binding[k] = numInRange(r.binding[k], next.rates.binding[k]);
+      }
+    }
+    if (typeof r.editFeeActive === 'boolean') {
+      next.rates.editFeeActive = r.editFeeActive;
+    }
+    next.rates.baseEditFee = numInRange(r.baseEditFee, next.rates.baseEditFee);
+    if (typeof r.bulkDiscountActive === 'boolean') {
+      next.rates.bulkDiscountActive = r.bulkDiscountActive;
+    }
+    if (r.bulkDiscount && typeof r.bulkDiscount === 'object') {
+      next.rates.bulkDiscount.tier1MinPages = numInRange(
+        r.bulkDiscount.tier1MinPages,
+        next.rates.bulkDiscount.tier1MinPages,
+        1,
+        10000
+      );
+      next.rates.bulkDiscount.tier1Percent = numInRange(
+        r.bulkDiscount.tier1Percent,
+        next.rates.bulkDiscount.tier1Percent,
+        0,
+        90
+      );
+      next.rates.bulkDiscount.tier2MinPages = numInRange(
+        r.bulkDiscount.tier2MinPages,
+        next.rates.bulkDiscount.tier2MinPages,
+        1,
+        10000
+      );
+      next.rates.bulkDiscount.tier2Percent = numInRange(
+        r.bulkDiscount.tier2Percent,
+        next.rates.bulkDiscount.tier2Percent,
+        0,
+        90
+      );
+    }
   }
-  if (typeof patch.publicBaseUrl === 'string') {
-    next.publicBaseUrl = patch.publicBaseUrl.trim().slice(0, 200);
+
+  if (patch.bwPrice !== undefined) next.rates.bwA4 = numInRange(patch.bwPrice, next.rates.bwA4);
+  if (patch.colorPrice !== undefined) next.rates.colorA4 = numInRange(patch.colorPrice, next.rates.colorA4);
+  next.bwPrice = next.rates.bwA4;
+  next.colorPrice = next.rates.colorA4;
+
+  if (patch.payments && typeof patch.payments === 'object') {
+    const p = patch.payments;
+    if (typeof p.bkashActive === 'boolean') next.payments.bkashActive = p.bkashActive;
+    if (typeof p.bkashNumber === 'string') next.payments.bkashNumber = p.bkashNumber.trim().slice(0, 25);
+    if (['Personal', 'Merchant', 'Agent'].includes(p.bkashType)) next.payments.bkashType = p.bkashType;
+    if (typeof p.nagadActive === 'boolean') next.payments.nagadActive = p.nagadActive;
+    if (typeof p.nagadNumber === 'string') next.payments.nagadNumber = p.nagadNumber.trim().slice(0, 25);
+    if (['Personal', 'Merchant', 'Agent'].includes(p.nagadType)) next.payments.nagadType = p.nagadType;
+    if (typeof p.paymentNote === 'string') next.payments.paymentNote = p.paymentNote.trim().slice(0, 220);
   }
+
   memoryState.settings = next;
   await persistState();
-  return { ...next };
+  return mergeSettings(next);
+}
+
+const ALLOWED_ASSET_FIELDS = new Set([
+  'shopLogoUrl',
+  'shopBannerUrl',
+  'tradeLicenseScanUrl',
+  'ownerNidFrontUrl',
+  'ownerNidBackUrl',
+]);
+
+export async function saveShopAsset(field, fileObj) {
+  await loadState();
+  if (!ALLOWED_ASSET_FIELDS.has(field)) {
+    throw new Error('অবৈধ ডকুমেন্ট ফিল্ড।');
+  }
+  await ensureDirs();
+  const safeExt =
+    path
+      .extname(fileObj.originalname || '.png')
+      .replace(/[^a-zA-Z0-9.]/g, '')
+      .slice(0, 10) || '.png';
+  const storedName = `${field}-${Date.now()}${safeExt}`;
+  const fullPath = path.join(ASSET_DIR, storedName);
+  await fs.writeFile(fullPath, fileObj.buffer);
+
+  if (USE_UPSTASH && fileObj.buffer.length <= 3 * 1024 * 1024) {
+    try {
+      await upstashCmd([
+        'SET',
+        `fprint:asset:${storedName}`,
+        JSON.stringify({
+          mimeType: fileObj.mimetype || 'image/png',
+          b64: fileObj.buffer.toString('base64'),
+        }),
+      ]);
+    } catch {
+      // Disk copy already saved
+    }
+  }
+
+  const assetUrl = `/api/shop/assets/${storedName}`;
+  memoryState.settings[field] = assetUrl;
+  if (
+    memoryState.settings.verificationStatus === 'PENDING VERIFICATION' &&
+    memoryState.settings.tradeLicenseScanUrl &&
+    memoryState.settings.ownerNidFrontUrl &&
+    memoryState.settings.ownerNidBackUrl
+  ) {
+    memoryState.settings.verificationStatus = 'SUBMITTED';
+  }
+  await persistState();
+  return { settings: mergeSettings(memoryState.settings), assetUrl };
+}
+
+export async function readShopAsset(filename) {
+  const safeName = path.basename(filename || '');
+  const fullPath = path.join(ASSET_DIR, safeName);
+  if (fsSync.existsSync(fullPath)) {
+    const buffer = await fs.readFile(fullPath);
+    const ext = path.extname(safeName).toLowerCase();
+    const mimeType =
+      ext === '.pdf'
+        ? 'application/pdf'
+        : ext === '.png'
+        ? 'image/png'
+        : ext === '.webp'
+        ? 'image/webp'
+        : 'image/jpeg';
+    return { buffer, mimeType };
+  }
+  if (USE_UPSTASH) {
+    try {
+      const raw = await upstashCmd(['GET', `fprint:asset:${safeName}`]);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return { buffer: Buffer.from(parsed.b64, 'base64'), mimeType: parsed.mimeType };
+      }
+    } catch {
+      // Ignore
+    }
+  }
+  return null;
 }
 
 export async function saveUploadedFile(fileObj) {
@@ -316,22 +610,36 @@ export async function createOrder(payload, uploadedFiles) {
     savedFiles.push(await saveUploadedFile(f));
   }
 
-  const copies = Math.max(1, Math.min(200, Number(payload.copies) || 1));
+  const copies = Math.max(1, Math.min(500, Number(payload.copies) || 1));
   const colorMode = payload.colorMode === 'color' ? 'color' : 'bw';
-  const paperSize = ['A4', 'Legal', 'Photo'].includes(payload.paperSize)
+  const paperSize = ['A4', 'Legal', 'A3', 'Photo'].includes(payload.paperSize)
     ? payload.paperSize
     : 'A4';
   const sides = payload.sides === 'double' ? 'double' : 'single';
-  const pageCount = Math.max(1, Math.min(1000, Number(payload.pageCount) || savedFiles.length || 1));
+  const pageCount = Math.max(1, Math.min(2000, Number(payload.pageCount) || savedFiles.length || 1));
+  const editAndPrint = payload.editAndPrint === true || payload.editAndPrint === 'true';
+  const bindingType = ['none', 'spiral', 'tape', 'hardcover'].includes(payload.bindingType)
+    ? payload.bindingType
+    : 'none';
+  const serviceType = payload.serviceType === 'photo_studio' ? 'photo_studio' : 'normal';
+  const studioPackage = payload.studioPackage || 'passport4';
 
-  const unitRate =
-    colorMode === 'color'
-      ? Number(memoryState.settings.colorPrice || 10)
-      : Number(memoryState.settings.bwPrice || 3);
+  const breakdown = computeOrderBreakdown(memoryState.settings, {
+    copies,
+    pageCount,
+    fileCount: savedFiles.length,
+    colorMode,
+    paperSize,
+    serviceType,
+    studioPackage,
+    bindingType,
+    editAndPrint,
+  });
+
   const estimatedPrice =
     payload.price !== undefined && Number(payload.price) >= 0
       ? Number(payload.price)
-      : unitRate * copies * pageCount;
+      : breakdown.total;
 
   const now = new Date().toISOString();
   const order = {
@@ -345,6 +653,15 @@ export async function createOrder(payload, uploadedFiles) {
     paperSize,
     sides,
     pageCount,
+    serviceType,
+    studioPackage,
+    bindingType,
+    editAndPrint,
+    paymentMethod: ['cash', 'bkash', 'nagad'].includes(payload.paymentMethod)
+      ? payload.paymentMethod
+      : 'cash',
+    paymentTrxId: (payload.paymentTrxId || '').trim().slice(0, 40),
+    breakdown,
     price: estimatedPrice,
     notes: (payload.notes || '').trim().slice(0, 300),
     status: 'pending',
@@ -388,15 +705,11 @@ export async function updateOrder(orderId, patch) {
 
   if (patch.price !== undefined) {
     const p = Number(patch.price);
-    if (Number.isFinite(p) && p >= 0 && p <= 100000) {
-      next.price = p;
-    }
+    if (Number.isFinite(p) && p >= 0 && p <= 100000) next.price = p;
   }
   if (patch.copies !== undefined) {
     const c = Number(patch.copies);
-    if (Number.isFinite(c) && c >= 1 && c <= 500) {
-      next.copies = c;
-    }
+    if (Number.isFinite(c) && c >= 1 && c <= 500) next.copies = c;
   }
   if (
     patch.status &&
@@ -410,7 +723,6 @@ export async function updateOrder(orderId, patch) {
       next.expiresAt = null;
     }
 
-    // Track daily revenue/count when transitioning into picked_up so cleared orders keep daily totals
     if (prevStatus !== 'picked_up' && patch.status === 'picked_up') {
       memoryState.dailyCompletedCount += 1;
       memoryState.dailyCompletedRevenue += Number(next.price) || 0;

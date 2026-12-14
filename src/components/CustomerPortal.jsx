@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { PDFDocument } from 'pdf-lib';
 import {
   CheckCircle2,
   Clock3,
@@ -21,23 +22,85 @@ const STATUS_META = {
   cancelled: { label: 'অর্ডার বাতিল হয়েছে', step: 0, tone: 'red' },
 };
 
+const STUDIO_LABELS = {
+  passport4: 'Passport 4-Pack',
+  passport8: 'Passport 8-Pack',
+  stamp4: 'Stamp 4-Pack',
+  photo4R: '4R Photo 4x6"',
+  a4PhotoSheet: 'A4 Photo Sheet',
+};
+
+function calcClientBreakdown(shop, opts, fileCount) {
+  const rates = shop?.rates || {};
+  const photoStudio = rates.photoStudio || {};
+  const binding = rates.binding || {};
+  const bulk = rates.bulkDiscount || {};
+
+  const copies = Math.max(1, Number(opts.copies) || 1);
+  const pages = Math.max(1, Number(opts.pageCount) || 1);
+
+  let printSubtotal = 0;
+  let discountPercent = 0;
+  let discountAmount = 0;
+
+  if (opts.serviceType === 'photo_studio' && rates.photoStudioActive) {
+    printSubtotal = Number(photoStudio[opts.studioPackage] ?? 30) * copies;
+  } else {
+    let unit = opts.colorMode === 'color' ? Number(rates.colorA4 ?? 20) : Number(rates.bwA4 ?? 15);
+    if (opts.paperSize === 'Legal') unit = Number(rates.legalSheet ?? 3);
+    if (opts.paperSize === 'A3') unit = Number(rates.a3Sheet ?? 15);
+    const totalPages = copies * pages;
+    printSubtotal = unit * totalPages;
+
+    if (rates.bulkDiscountActive) {
+      if (totalPages >= Number(bulk.tier2MinPages ?? 100)) {
+        discountPercent = Number(bulk.tier2Percent ?? 15);
+      } else if (totalPages >= Number(bulk.tier1MinPages ?? 50)) {
+        discountPercent = Number(bulk.tier1Percent ?? 10);
+      }
+      discountAmount = Math.round((printSubtotal * discountPercent) / 100);
+    }
+  }
+
+  let bindingFee = 0;
+  if (rates.bindingActive && opts.bindingType && opts.bindingType !== 'none') {
+    bindingFee = Number(binding[opts.bindingType] ?? 0);
+  }
+
+  let editFee = 0;
+  if (rates.editFeeActive && opts.editAndPrint) {
+    editFee = Number(rates.baseEditFee ?? 30) * Math.max(1, fileCount);
+  }
+
+  const total = Math.max(0, printSubtotal - discountAmount + bindingFee + editFee);
+  return { printSubtotal, discountPercent, discountAmount, bindingFee, editFee, total };
+}
+
 export default function CustomerPortal({ onSwitchToCounter }) {
   const [shop, setShop] = useState({
     shopName: 'ইসলাম মেডিকেল এন্ড ই-সেন্টার',
     tagline: 'প্রিন্ট ও ডিজিটাল সার্ভিস',
     phone: '',
+    hours: '',
     isOpen: true,
-    bwPrice: 3,
-    colorPrice: 10,
+    rates: {},
+    payments: {},
   });
   const [runtime, setRuntime] = useState({ maxUploadMb: 25, platform: 'node' });
   const [files, setFiles] = useState([]);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [serviceType, setServiceType] = useState('normal');
+  const [studioPackage, setStudioPackage] = useState('passport4');
   const [copies, setCopies] = useState(1);
+  const [pageCount, setPageCount] = useState(1);
   const [colorMode, setColorMode] = useState('bw');
   const [paperSize, setPaperSize] = useState('A4');
   const [sides, setSides] = useState('single');
+  const [bindingType, setBindingType] = useState('none');
+  const [editAndPrint, setEditAndPrint] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [paymentTrxId, setPaymentTrxId] = useState('');
   const [notes, setNotes] = useState('');
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -94,9 +157,7 @@ export default function CustomerPortal({ onSwitchToCounter }) {
       es = new EventSource('/api/events');
       es.addEventListener('order_updated', (ev) => {
         const updated = JSON.parse(ev.data);
-        if (updated.id === activeOrder.id) {
-          setActiveOrder(updated);
-        }
+        if (updated.id === activeOrder.id) setActiveOrder(updated);
       });
       es.addEventListener('order_deleted', (ev) => {
         const info = JSON.parse(ev.data);
@@ -106,7 +167,7 @@ export default function CustomerPortal({ onSwitchToCounter }) {
         }
       });
     } catch {
-      // Polling handles updates cleanly
+      // Polling fallback
     }
 
     return () => {
@@ -115,13 +176,24 @@ export default function CustomerPortal({ onSwitchToCounter }) {
     };
   }, [activeOrder?.id, activeOrder?.token]);
 
-  const estimatedTotal = useMemo(() => {
-    const rate = colorMode === 'color' ? Number(shop.colorPrice || 10) : Number(shop.bwPrice || 3);
-    const fileCount = Math.max(1, files.length);
-    return rate * copies * fileCount;
-  }, [colorMode, shop.colorPrice, shop.bwPrice, copies, files.length]);
+  async function detectTotalPages(fileList) {
+    let total = 0;
+    for (const f of fileList) {
+      if (f.type === 'application/pdf') {
+        try {
+          const doc = await PDFDocument.load(await f.arrayBuffer(), { ignoreEncryption: true });
+          total += doc.getPageCount();
+        } catch {
+          total += 1;
+        }
+      } else {
+        total += 1;
+      }
+    }
+    return Math.max(1, total);
+  }
 
-  function onPickFiles(e) {
+  async function onPickFiles(e) {
     const list = [...(e.target.files || [])];
     if (!list.length) return;
     const merged = [...files, ...list].slice(0, 5);
@@ -132,7 +204,28 @@ export default function CustomerPortal({ onSwitchToCounter }) {
     }
     setError('');
     setFiles(merged);
+    const detected = await detectTotalPages(merged);
+    setPageCount(detected);
   }
+
+  const breakdown = useMemo(
+    () =>
+      calcClientBreakdown(
+        shop,
+        {
+          serviceType,
+          studioPackage,
+          copies,
+          pageCount,
+          colorMode,
+          paperSize,
+          bindingType,
+          editAndPrint,
+        },
+        files.length || 1
+      ),
+    [shop, serviceType, studioPackage, copies, pageCount, colorMode, paperSize, bindingType, editAndPrint, files.length]
+  );
 
   function handleSubmit(e) {
     e.preventDefault();
@@ -148,18 +241,23 @@ export default function CustomerPortal({ onSwitchToCounter }) {
     files.forEach((f) => fd.append('files', f));
     fd.append('customerName', customerName);
     fd.append('customerPhone', customerPhone);
+    fd.append('serviceType', serviceType);
+    fd.append('studioPackage', studioPackage);
     fd.append('copies', String(copies));
+    fd.append('pageCount', String(pageCount));
     fd.append('colorMode', colorMode);
     fd.append('paperSize', paperSize);
     fd.append('sides', sides);
+    fd.append('bindingType', bindingType);
+    fd.append('editAndPrint', String(editAndPrint));
+    fd.append('paymentMethod', paymentMethod);
+    fd.append('paymentTrxId', paymentTrxId);
     fd.append('notes', notes);
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/orders');
     xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) {
-        setProgress(Math.round((ev.loaded / ev.total) * 100));
-      }
+      if (ev.lengthComputable) setProgress(Math.round((ev.loaded / ev.total) * 100));
     };
     xhr.onload = () => {
       setUploading(false);
@@ -170,6 +268,7 @@ export default function CustomerPortal({ onSwitchToCounter }) {
           localStorage.setItem('fprint_active_token', res.order.token);
           setFiles([]);
           setNotes('');
+          setPaymentTrxId('');
         } else {
           setError(res.error || 'ফাইল পাঠানো যায়নি।');
         }
@@ -185,15 +284,25 @@ export default function CustomerPortal({ onSwitchToCounter }) {
   }
 
   const meta = activeOrder ? STATUS_META[activeOrder.status] || STATUS_META.pending : null;
+  const rates = shop.rates || {};
+  const payments = shop.payments || {};
 
   return (
     <div className="portal-shell">
       <header className="portal-head">
         <div className="portal-brand">
-          <div className="brandmark">ই</div>
+          {shop.shopLogoUrl ? (
+            <img src={shop.shopLogoUrl} alt={shop.shopName} className="portal-logo-img" />
+          ) : (
+            <div className="brandmark">ই</div>
+          )}
           <div>
             <b>{shop.shopName}</b>
-            <small>{shop.tagline}{shop.phone ? ` · ${shop.phone}` : ''}</small>
+            <small>
+              {shop.tagline}
+              {shop.phone ? ` · ${shop.phone}` : ''}
+              {shop.hours ? ` · ${shop.hours}` : ''}
+            </small>
           </div>
         </div>
         <div className="portal-actions">
@@ -229,10 +338,7 @@ export default function CustomerPortal({ onSwitchToCounter }) {
                 { step: 3, label: 'রেডি' },
                 { step: 4, label: 'সংগ্রহ সম্পন্ন' },
               ].map((s) => (
-                <div
-                  key={s.step}
-                  className={`step-item ${meta.step >= s.step ? 'done' : ''}`}
-                >
+                <div key={s.step} className={`step-item ${meta.step >= s.step ? 'done' : ''}`}>
                   <div className="step-dot">{s.step}</div>
                   <small>{s.label}</small>
                 </div>
@@ -241,14 +347,25 @@ export default function CustomerPortal({ onSwitchToCounter }) {
 
             <div className="receipt-details">
               <div><span>গ্রাহক</span><b>{activeOrder.customerName}</b></div>
-              <div><span>ফাইল</span><b>{activeOrder.files?.length || 0}টি</b></div>
+              <div><span>ফাইল</span><b>{activeOrder.files?.length || 0}টি ({activeOrder.pageCount || 1} পাতা)</b></div>
               <div>
-                <span>ধরন</span>
+                <span>সার্ভিস</span>
                 <b>
-                  {activeOrder.copies} কপি · {activeOrder.colorMode === 'color' ? 'রঙিন' : 'সাদাকালো'} · {activeOrder.paperSize}
+                  {activeOrder.serviceType === 'photo_studio'
+                    ? `${STUDIO_LABELS[activeOrder.studioPackage] || 'Photo Studio'} · ${activeOrder.copies} সেট`
+                    : `${activeOrder.copies} কপি · ${activeOrder.colorMode === 'color' ? 'রঙিন' : 'সাদাকালো'} · ${activeOrder.paperSize}`}
                 </b>
               </div>
-              <div><span>বিল (আনুমানিক/নির্ধারিত)</span><b>৳{Number(activeOrder.price || 0).toFixed(0)}</b></div>
+              {activeOrder.bindingType && activeOrder.bindingType !== 'none' && (
+                <div><span>বাইন্ডিং</span><b>{activeOrder.bindingType}</b></div>
+              )}
+              {activeOrder.editAndPrint && (
+                <div><span>এডিট ও প্রিন্ট</span><b>সক্রিয় (+৳{activeOrder.breakdown?.editFee || 0})</b></div>
+              )}
+              {activeOrder.breakdown?.discountAmount > 0 && (
+                <div><span>বাল্ক ডিসকাউন্ট ({activeOrder.breakdown.discountPercent}%)</span><b>-৳{activeOrder.breakdown.discountAmount}</b></div>
+              )}
+              <div><span>মোট বিল</span><b>৳{Number(activeOrder.price || 0).toFixed(0)}</b></div>
             </div>
 
             <div className="receipt-buttons">
@@ -302,7 +419,11 @@ export default function CustomerPortal({ onSwitchToCounter }) {
                     <button
                       type="button"
                       className="icon-del"
-                      onClick={() => setFiles(files.filter((_, i) => i !== idx))}
+                      onClick={async () => {
+                        const next = files.filter((_, i) => i !== idx);
+                        setFiles(next);
+                        if (next.length) setPageCount(await detectTotalPages(next));
+                      }}
                       aria-label="ফাইল সরান"
                     >
                       <Trash2 size={15} />
@@ -331,44 +452,166 @@ export default function CustomerPortal({ onSwitchToCounter }) {
               </div>
             </div>
 
-            <div className="form-grid three">
-              <div className="field">
-                <label>কপি সংখ্যা</label>
-                <div className="qty-box">
-                  <button type="button" onClick={() => setCopies(Math.max(1, copies - 1))}>-</button>
-                  <span>{copies}</span>
-                  <button type="button" onClick={() => setCopies(Math.min(200, copies + 1))}>+</button>
+            {rates.photoStudioActive && (
+              <div className="service-switch">
+                <button
+                  type="button"
+                  className={serviceType === 'normal' ? 'on' : ''}
+                  onClick={() => setServiceType('normal')}
+                >
+                  📄 সাধারণ প্রিন্ট (A4 / Legal / A3)
+                </button>
+                <button
+                  type="button"
+                  className={serviceType === 'photo_studio' ? 'on' : ''}
+                  onClick={() => setServiceType('photo_studio')}
+                >
+                  🖼️ ফটো স্টুডিও (Glossy Paper)
+                </button>
+              </div>
+            )}
+
+            {serviceType === 'photo_studio' && rates.photoStudioActive ? (
+              <div className="form-grid">
+                <div className="field">
+                  <label>ফটো স্টুডিও প্যাকেজ</label>
+                  <select value={studioPackage} onChange={(e) => setStudioPackage(e.target.value)}>
+                    <option value="passport4">Passport 4-Pack (৳{rates.photoStudio?.passport4 ?? 30})</option>
+                    <option value="passport8">Passport 8-Pack (৳{rates.photoStudio?.passport8 ?? 50})</option>
+                    <option value="stamp4">Stamp 4-Pack (৳{rates.photoStudio?.stamp4 ?? 20})</option>
+                    <option value="photo4R">4R Photo 4x6&quot; (৳{rates.photoStudio?.photo4R ?? 20})</option>
+                    <option value="a4PhotoSheet">A4 Photo Sheet (৳{rates.photoStudio?.a4PhotoSheet ?? 60})</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>সেট / কপি সংখ্যা</label>
+                  <div className="qty-box">
+                    <button type="button" onClick={() => setCopies(Math.max(1, copies - 1))}>-</button>
+                    <span>{copies}</span>
+                    <button type="button" onClick={() => setCopies(Math.min(200, copies + 1))}>+</button>
+                  </div>
                 </div>
               </div>
-              <div className="field">
-                <label>প্রিন্টের ধরন</label>
-                <select value={colorMode} onChange={(e) => setColorMode(e.target.value)}>
-                  <option value="bw">সাদাকালো (৳{shop.bwPrice}/পাতা)</option>
-                  <option value="color">রঙিন (৳{shop.colorPrice}/পাতা)</option>
-                </select>
-              </div>
-              <div className="field">
-                <label>কাগজের মাপ ও দিক</label>
-                <div className="inline-selects">
-                  <select value={paperSize} onChange={(e) => setPaperSize(e.target.value)}>
-                    <option value="A4">A4</option>
-                    <option value="Legal">Legal</option>
-                    <option value="Photo">Photo</option>
-                  </select>
+            ) : (
+              <div className="form-grid four-cols-mobile">
+                <div className="field">
+                  <label>কপি সংখ্যা</label>
+                  <div className="qty-box">
+                    <button type="button" onClick={() => setCopies(Math.max(1, copies - 1))}>-</button>
+                    <span>{copies}</span>
+                    <button type="button" onClick={() => setCopies(Math.min(200, copies + 1))}>+</button>
+                  </div>
+                </div>
+                <div className="field">
+                  <label>মোট পাতা (ফাইলে)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="2000"
+                    value={pageCount}
+                    onChange={(e) => setPageCount(Math.max(1, Number(e.target.value) || 1))}
+                  />
+                </div>
+                <div className="field">
+                  <label>কাগজ ও রঙ</label>
+                  <div className="inline-selects">
+                    <select value={paperSize} onChange={(e) => setPaperSize(e.target.value)}>
+                      <option value="A4">A4</option>
+                      <option value="Legal">Legal (৳{rates.legalSheet ?? 3})</option>
+                      <option value="A3">A3 (৳{rates.a3Sheet ?? 15})</option>
+                    </select>
+                    <select
+                      value={colorMode}
+                      onChange={(e) => setColorMode(e.target.value)}
+                      disabled={paperSize !== 'A4'}
+                    >
+                      <option value="bw">সাদাকালো (৳{rates.bwA4 ?? 15})</option>
+                      <option value="color">রঙিন (৳{rates.colorA4 ?? 20})</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="field">
+                  <label>পৃষ্ঠার দিক</label>
                   <select value={sides} onChange={(e) => setSides(e.target.value)}>
                     <option value="single">এক পিঠ</option>
                     <option value="double">উভয় পিঠ</option>
                   </select>
                 </div>
               </div>
+            )}
+
+            <div className="form-grid">
+              {rates.bindingActive && (
+                <div className="field">
+                  <label>বুক বাইন্ডিং (ঐচ্ছিক)</label>
+                  <select value={bindingType} onChange={(e) => setBindingType(e.target.value)}>
+                    <option value="none">বাইন্ডিং ছাড়া (৳0)</option>
+                    <option value="spiral">Spiral Binding (+৳{rates.binding?.spiral ?? 30})</option>
+                    <option value="tape">Tape Binding (+৳{rates.binding?.tape ?? 20})</option>
+                    <option value="hardcover">Hardcover Thesis (+৳{rates.binding?.hardcover ?? 300})</option>
+                  </select>
+                </div>
+              )}
+
+              {rates.editFeeActive && (
+                <div className="field">
+                  <label>Edit &amp; Print (Word / Photoshop / বাঁকা ছবি সোজা)</label>
+                  <label className="check-card">
+                    <input
+                      type="checkbox"
+                      checked={editAndPrint}
+                      onChange={(e) => setEditAndPrint(e.target.checked)}
+                    />
+                    <span>ফাইল এডিট করে প্রিন্ট করুন (+৳{rates.baseEditFee ?? 30}/ফাইল)</span>
+                  </label>
+                </div>
+              )}
             </div>
+
+            {((payments.bkashActive && payments.bkashNumber) ||
+              (payments.nagadActive && payments.nagadNumber)) && (
+              <div className="payment-box">
+                <div className="payment-head">
+                  <b>💳 পেমেন্ট মাধ্যম (ঐচ্ছিক অগ্রিম বা কাউন্টারে নগদ)</b>
+                  {payments.paymentNote && <small>{payments.paymentNote}</small>}
+                </div>
+                <div className="payment-accounts">
+                  {payments.bkashActive && payments.bkashNumber && (
+                    <span>bKash ({payments.bkashType}): <b>{payments.bkashNumber}</b></span>
+                  )}
+                  {payments.nagadActive && payments.nagadNumber && (
+                    <span>Nagad ({payments.nagadType}): <b>{payments.nagadNumber}</b></span>
+                  )}
+                </div>
+                <div className="form-grid">
+                  <div className="field">
+                    <label>পেমেন্ট পদ্ধতি</label>
+                    <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                      <option value="cash">কাউন্টারে নগদ (Cash)</option>
+                      {payments.bkashActive && payments.bkashNumber && <option value="bkash">bKash</option>}
+                      {payments.nagadActive && payments.nagadNumber && <option value="nagad">Nagad</option>}
+                    </select>
+                  </div>
+                  {paymentMethod !== 'cash' && (
+                    <div className="field">
+                      <label>Transaction ID (TrxID)</label>
+                      <input
+                        value={paymentTrxId}
+                        onChange={(e) => setPaymentTrxId(e.target.value)}
+                        placeholder="যেমন: BKA8X..."
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="field">
               <label>বিশেষ নির্দেশনা (যদি থাকে)</label>
               <input
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="যেমন: শুধু ১-৩ পাতা প্রিন্ট করবেন / পাসপোর্ট সাইজ"
+                placeholder="যেমন: শুধু ১-৩ পাতা প্রিন্ট করবেন / বাঁকা ছবি সোজা করে প্রিন্ট"
               />
             </div>
 
@@ -381,8 +624,11 @@ export default function CustomerPortal({ onSwitchToCounter }) {
 
             <div className="portal-submit-row">
               <div className="est-price">
-                <small>আনুমানিক শুরু</small>
-                <b>৳{estimatedTotal}+</b>
+                <small>
+                  আনুমানিক মোট বিল
+                  {breakdown.discountAmount > 0 && ` (${breakdown.discountPercent}% বাল্ক ছাড় applied!)`}
+                </small>
+                <b>৳{breakdown.total}</b>
               </div>
               <button
                 type="submit"
@@ -421,10 +667,7 @@ export default function CustomerPortal({ onSwitchToCounter }) {
                   onChange={(e) => setTrackInput(e.target.value)}
                   placeholder="টোকেন লিখুন (যেমন: IMP-001)"
                 />
-                <button
-                  type="button"
-                  onClick={() => fetchTrackedOrder(trackInput)}
-                >
+                <button type="button" onClick={() => fetchTrackedOrder(trackInput)}>
                   খুঁজুন
                 </button>
               </div>

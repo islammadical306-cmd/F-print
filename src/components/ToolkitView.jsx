@@ -21,6 +21,7 @@ import {
   processToolFiles,
   renderPdfThumbnails,
 } from '../utils/tools.js';
+import ImageStraightener from './ImageStraightener.jsx';
 
 export default function ToolkitView({
   selected,
@@ -143,7 +144,7 @@ export default function ToolkitView({
     setHasDrawing(false);
   }
 
-  async function runTool() {
+  async function runTool(extraOpts = {}) {
     if (selected !== 'signature' && !files.length) {
       onNotify('আগে ফাইল নির্বাচন করুন।');
       return;
@@ -171,6 +172,7 @@ export default function ToolkitView({
         targetMb,
         organizedPages: orgPages,
         signatureDataUrl,
+        ...extraOpts,
       });
 
       if (res.printableHtml) {
@@ -533,16 +535,26 @@ export default function ToolkitView({
             </div>
           )}
 
-          <div className="run-row">
-            <button type="button" className="primary run" disabled={busy} onClick={runTool}>
-              {busy ? 'প্রসেস হচ্ছে…' : 'প্রসেস করুন ও ডাউনলোড'} <Download size={16} />
-            </button>
-            {wordHtml && (
-              <button type="button" className="btn-ghost run" onClick={printWordPreview}>
-                <Printer size={16} /> প্রিন্ট / Save as PDF
+          {selected === 'straighten' && files[0] && (
+            <ImageStraightener
+              file={files[0]}
+              busy={busy}
+              onExport={(opts) => runTool(opts)}
+            />
+          )}
+
+          {selected !== 'straighten' && (
+            <div className="run-row">
+              <button type="button" className="primary run" disabled={busy} onClick={() => runTool()}>
+                {busy ? 'প্রসেস হচ্ছে…' : 'প্রসেস করুন ও ডাউনলোড'} <Download size={16} />
               </button>
-            )}
-          </div>
+              {wordHtml && (
+                <button type="button" className="btn-ghost run" onClick={printWordPreview}>
+                  <Printer size={16} /> প্রিন্ট / Save as PDF
+                </button>
+              )}
+            </div>
+          )}
 
           <p className="hint">
             নোট: আপনার ফাইল এই ব্রাউজারেই প্রসেস হয়। প্রসেস শেষে সরাসরি ডিভাইসে ডাউনলোড হবে।
