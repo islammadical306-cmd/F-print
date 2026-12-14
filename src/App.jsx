@@ -62,8 +62,8 @@ export default function App() {
     address: '',
     isOpen: true,
     autoDeleteMinutes: 15,
-    bwPrice: 3,
-    colorPrice: 10,
+    bwPrice: 15,
+    colorPrice: 20,
     soundEnabled: true,
     publicBaseUrl: '',
   });
@@ -92,7 +92,11 @@ export default function App() {
       const res = await fetch('/api/state');
       if (!res.ok) return;
       const data = await res.json();
-      if (data.settings) setSettings(data.settings);
+      if (data.settings) {
+        setSettings((prev) =>
+          JSON.stringify(prev) === JSON.stringify(data.settings) ? prev : data.settings
+        );
+      }
       if (data.stats) setStats(data.stats);
       if (data.runtime) setRuntime(data.runtime);
       if (Array.isArray(data.orders)) {

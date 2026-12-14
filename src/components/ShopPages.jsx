@@ -69,7 +69,7 @@ function AssetUploader({ label, field, value, onUploaded, onNotify }) {
         <div className="asset-preview">
           {isPdf ? (
             <a href={value} target="_blank" rel="noreferrer" className="btn-link">
-              <FileText size={15} /> আপলোড করা PDF দেখুন
+              <FileText size={15} /> আপলোড করা ফাইল দেখুন
             </a>
           ) : (
             <img src={value} alt={label} />
@@ -79,21 +79,31 @@ function AssetUploader({ label, field, value, onUploaded, onNotify }) {
 
       <label className="asset-upload-btn">
         <Upload size={14} />
-        <span>{uploading ? 'আপলোড হচ্ছে…' : value ? 'নতুন ফাইল পরিবর্তন করুন' : 'ফাইল আপলোড করুন'}</span>
-        <input type="file" accept="image/*,.pdf" onChange={handleFile} disabled={uploading} />
+        <span>{uploading ? 'আপলোড হচ্ছে…' : value ? 'নতুন ছবি পরিবর্তন করুন' : 'ছবি আপলোড করুন'}</span>
+        <input type="file" accept="image/*" onChange={handleFile} disabled={uploading} />
       </label>
     </div>
   );
 }
 
+function toNum(val, fallback) {
+  if (val === '' || val === null || val === undefined) return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
 export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify }) {
   const [subTab, setSubTab] = useState('rates');
   const [form, setForm] = useState(() => structuredClone(settings));
+  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  // Sync only when user has no unsaved edits in progress
   useEffect(() => {
-    setForm(structuredClone(settings));
-  }, [settings]);
+    if (!dirty) {
+      setForm(structuredClone(settings));
+    }
+  }, [settings, dirty]);
 
   const rates = form.rates || {};
   const photoStudio = rates.photoStudio || {};
@@ -101,27 +111,32 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
   const bulk = rates.bulkDiscount || {};
   const payments = form.payments || {};
 
+  function updateForm(updater) {
+    setDirty(true);
+    setForm((prev) => updater(prev));
+  }
+
   function setRateField(key, val) {
-    setForm((prev) => ({
+    updateForm((prev) => ({
       ...prev,
-      rates: { ...prev.rates, [key]: val },
+      rates: { ...(prev.rates || {}), [key]: val },
     }));
   }
 
   function setNestedRate(group, key, val) {
-    setForm((prev) => ({
+    updateForm((prev) => ({
       ...prev,
       rates: {
-        ...prev.rates,
-        [group]: { ...prev.rates[group], [key]: val },
+        ...(prev.rates || {}),
+        [group]: { ...((prev.rates || {})[group] || {}), [key]: val },
       },
     }));
   }
 
   function setPaymentField(key, val) {
-    setForm((prev) => ({
+    updateForm((prev) => ({
       ...prev,
-      payments: { ...prev.payments, [key]: val },
+      payments: { ...(prev.payments || {}), [key]: val },
     }));
   }
 
@@ -129,23 +144,51 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
     e?.preventDefault();
     setSaving(true);
     try {
-      await onSaveSettings(form);
+      const r = form.rates || {};
+      const ps = r.photoStudio || {};
+      const bd = r.binding || {};
+      const bk = r.bulkDiscount || {};
+      const normalized = {
+        ...form,
+        rates: {
+          ...r,
+          bwA4: toNum(r.bwA4, 15),
+          colorA4: toNum(r.colorA4, 20),
+          legalSheet: toNum(r.legalSheet, 3),
+          a3Sheet: toNum(r.a3Sheet, 15),
+          baseEditFee: toNum(r.baseEditFee, 30),
+          photoStudio: {
+            passport4: toNum(ps.passport4, 30),
+            passport8: toNum(ps.passport8, 50),
+            stamp4: toNum(ps.stamp4, 20),
+            photo4R: toNum(ps.photo4R, 20),
+            a4PhotoSheet: toNum(ps.a4PhotoSheet, 60),
+          },
+          binding: {
+            spiral: toNum(bd.spiral, 30),
+            tape: toNum(bd.tape, 20),
+            hardcover: toNum(bd.hardcover, 300),
+          },
+          bulkDiscount: {
+            tier1MinPages: toNum(bk.tier1MinPages, 50),
+            tier1Percent: toNum(bk.tier1Percent, 10),
+            tier2MinPages: toNum(bk.tier2MinPages, 100),
+            tier2Percent: toNum(bk.tier2Percent, 15),
+          },
+        },
+      };
+      await onSaveSettings(normalized);
+      setDirty(false);
     } finally {
       setSaving(false);
     }
   }
 
   function handleCancel() {
+    setDirty(false);
     setForm(structuredClone(settings));
     onNotify('অসংরক্ষিত পরিবর্তন বাতিল করা হয়েছে।');
   }
-
-  const badgeClass =
-    form.verificationStatus === 'VERIFIED'
-      ? 'ver-ok'
-      : form.verificationStatus === 'SUBMITTED'
-      ? 'ver-sub'
-      : 'ver-pend';
 
   return (
     <section className="shop-profile-wrap">
@@ -153,13 +196,11 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
         <div className="profile-header-top">
           <div>
             <div className="profile-title-row">
-              <h2>Shop Profile & Business Verification</h2>
-              <span className={`ver-badge ${badgeClass}`}>
-                {form.verificationStatus || 'PENDING VERIFICATION'}
-              </span>
+              <h2>আমার দোকান ও প্রিন্ট রেট সেটআপ</h2>
+              {dirty && <span className="ver-badge ver-pend">পরিবর্তন সেভ করা বাকি</span>}
             </div>
             <p className="muted">
-              Manage shop branding photos, trade license scan, owner NID & hours
+              দোকানের ছবি, সময়সূচি, প্রিন্ট রেট, বাল্ক ডিসকাউন্ট এবং অনলাইন ও ক্যাশ পেমেন্ট নিয়ন্ত্রণ করুন
             </p>
           </div>
           <span className={`pill-status ${form.isOpen ? 'open' : 'closed'}`}>
@@ -173,28 +214,21 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
             className={subTab === 'identity' ? 'on' : ''}
             onClick={() => setSubTab('identity')}
           >
-            🏪 Shop Identity & Photo
-          </button>
-          <button
-            type="button"
-            className={subTab === 'verification' ? 'on' : ''}
-            onClick={() => setSubTab('verification')}
-          >
-            📜 Trade License & Owner NID
+            🏪 Shop Identity &amp; Photo
           </button>
           <button
             type="button"
             className={subTab === 'rates' ? 'on' : ''}
             onClick={() => setSubTab('rates')}
           >
-            🏷️ Rates & Bulk Discounts
+            🏷️ Rates &amp; Bulk Discounts
           </button>
           <button
             type="button"
             className={subTab === 'payments' ? 'on' : ''}
             onClick={() => setSubTab('payments')}
           >
-            💳 bKash & Nagad Accounts
+            💳 bKash, Nagad &amp; Cash Payment
           </button>
         </div>
       </div>
@@ -207,15 +241,15 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
               <div className="field">
                 <label>দোকানের নাম</label>
                 <input
-                  value={form.shopName}
-                  onChange={(e) => setForm({ ...form, shopName: e.target.value })}
+                  value={form.shopName ?? ''}
+                  onChange={(e) => updateForm((p) => ({ ...p, shopName: e.target.value }))}
                 />
               </div>
               <div className="field">
                 <label>স্লোগান / সাবটাইটেল</label>
                 <input
-                  value={form.tagline}
-                  onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+                  value={form.tagline ?? ''}
+                  onChange={(e) => updateForm((p) => ({ ...p, tagline: e.target.value }))}
                 />
               </div>
             </div>
@@ -224,16 +258,17 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
               <div className="field">
                 <label>যোগাযোগের মোবাইল নম্বর</label>
                 <input
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  type="tel"
+                  value={form.phone ?? ''}
+                  onChange={(e) => updateForm((p) => ({ ...p, phone: e.target.value }))}
                   placeholder="01XXXXXXXXX"
                 />
               </div>
               <div className="field">
                 <label>খোলা থাকার সময় (Hours)</label>
                 <input
-                  value={form.hours || ''}
-                  onChange={(e) => setForm({ ...form, hours: e.target.value })}
+                  value={form.hours ?? ''}
+                  onChange={(e) => updateForm((p) => ({ ...p, hours: e.target.value }))}
                   placeholder="সকাল ৮:০০ - রাত ১০:০০"
                 />
               </div>
@@ -241,7 +276,9 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                 <label>দোকানের অবস্থা</label>
                 <select
                   value={form.isOpen ? 'open' : 'closed'}
-                  onChange={(e) => setForm({ ...form, isOpen: e.target.value === 'open' })}
+                  onChange={(e) =>
+                    updateForm((p) => ({ ...p, isOpen: e.target.value === 'open' }))
+                  }
                 >
                   <option value="open">খোলা আছে (আপলোড চালু)</option>
                   <option value="closed">বন্ধ (আপলোড সাময়িক বন্ধ)</option>
@@ -252,8 +289,8 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
             <div className="field">
               <label>দোকানের ঠিকানা</label>
               <input
-                value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
+                value={form.address ?? ''}
+                onChange={(e) => updateForm((p) => ({ ...p, address: e.target.value }))}
                 placeholder="দোকানের পূর্ণ ঠিকানা লিখুন"
               />
             </div>
@@ -263,84 +300,22 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                 label="দোকানের লোগো / ব্র্যান্ডিং ছবি"
                 field="shopLogoUrl"
                 value={form.shopLogoUrl}
-                onUploaded={onSettingsSync}
+                onUploaded={(s) => {
+                  onSettingsSync(s);
+                  setForm((p) => ({ ...p, shopLogoUrl: s.shopLogoUrl }));
+                }}
                 onNotify={onNotify}
               />
               <AssetUploader
                 label="দোকানের ব্যানার / কাউন্টার ছবি"
                 field="shopBannerUrl"
                 value={form.shopBannerUrl}
-                onUploaded={onSettingsSync}
+                onUploaded={(s) => {
+                  onSettingsSync(s);
+                  setForm((p) => ({ ...p, shopBannerUrl: s.shopBannerUrl }));
+                }}
                 onNotify={onNotify}
               />
-            </div>
-          </div>
-        )}
-
-        {subTab === 'verification' && (
-          <div className="panel">
-            <h3>📜 ট্রেড লাইসেন্স ও মালিকের NID ভেরিফিকেশন</h3>
-            <div className="form-grid three">
-              <div className="field">
-                <label>মালিকের নাম (NID অনুযায়ী)</label>
-                <input
-                  value={form.ownerName || ''}
-                  onChange={(e) => setForm({ ...form, ownerName: e.target.value })}
-                  placeholder="পূর্ণ নাম"
-                />
-              </div>
-              <div className="field">
-                <label>মালিকের NID নম্বর</label>
-                <input
-                  value={form.ownerNidNumber || ''}
-                  onChange={(e) => setForm({ ...form, ownerNidNumber: e.target.value })}
-                  placeholder="10 / 13 / 17 ডিজিট"
-                />
-              </div>
-              <div className="field">
-                <label>ট্রেড লাইসেন্স নম্বর</label>
-                <input
-                  value={form.tradeLicenseNumber || ''}
-                  onChange={(e) => setForm({ ...form, tradeLicenseNumber: e.target.value })}
-                  placeholder="লাইসেন্স নং"
-                />
-              </div>
-            </div>
-
-            <div className="form-grid three asset-grid">
-              <AssetUploader
-                label="ট্রেড লাইসেন্স স্ক্যান (PDF/ছবি)"
-                field="tradeLicenseScanUrl"
-                value={form.tradeLicenseScanUrl}
-                onUploaded={onSettingsSync}
-                onNotify={onNotify}
-              />
-              <AssetUploader
-                label="মালিকের NID (সামনের দিক)"
-                field="ownerNidFrontUrl"
-                value={form.ownerNidFrontUrl}
-                onUploaded={onSettingsSync}
-                onNotify={onNotify}
-              />
-              <AssetUploader
-                label="মালিকের NID (পেছনের দিক)"
-                field="ownerNidBackUrl"
-                value={form.ownerNidBackUrl}
-                onUploaded={onSettingsSync}
-                onNotify={onNotify}
-              />
-            </div>
-
-            <div className="field verification-select-row">
-              <label>ভেরিফিকেশন স্ট্যাটাস</label>
-              <select
-                value={form.verificationStatus || 'PENDING VERIFICATION'}
-                onChange={(e) => setForm({ ...form, verificationStatus: e.target.value })}
-              >
-                <option value="PENDING VERIFICATION">PENDING VERIFICATION</option>
-                <option value="SUBMITTED">SUBMITTED (রিভিউয়ের জন্য জমা হয়েছে)</option>
-                <option value="VERIFIED">VERIFIED (যাচাইকৃত)</option>
-              </select>
             </div>
           </div>
         )}
@@ -348,46 +323,46 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
         {subTab === 'rates' && (
           <div className="rates-stack">
             <div className="panel">
-              <h3>🏷️ Standard Sheet & Print Rates</h3>
+              <h3>🏷️ Standard Sheet &amp; Print Rates</h3>
               <div className="form-grid four-cols">
                 <div className="field">
-                  <label>B&W A4 Rate (৳)</label>
+                  <label>B&amp;W A4 Rate (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={rates.bwA4 ?? 15}
-                    onChange={(e) => setRateField('bwA4', Number(e.target.value))}
+                    value={rates.bwA4 ?? ''}
+                    onChange={(e) => setRateField('bwA4', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>Color A4 Rate (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={rates.colorA4 ?? 20}
-                    onChange={(e) => setRateField('colorA4', Number(e.target.value))}
+                    value={rates.colorA4 ?? ''}
+                    onChange={(e) => setRateField('colorA4', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>Legal Sheet Rate (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={rates.legalSheet ?? 3}
-                    onChange={(e) => setRateField('legalSheet', Number(e.target.value))}
+                    value={rates.legalSheet ?? ''}
+                    onChange={(e) => setRateField('legalSheet', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>A3 Sheet Rate (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={rates.a3Sheet ?? 15}
-                    onChange={(e) => setRateField('a3Sheet', Number(e.target.value))}
+                    value={rates.a3Sheet ?? ''}
+                    onChange={(e) => setRateField('a3Sheet', e.target.value)}
                   />
                 </div>
               </div>
@@ -406,50 +381,50 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                   <label>Passport 4-Pack (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={photoStudio.passport4 ?? 30}
-                    onChange={(e) => setNestedRate('photoStudio', 'passport4', Number(e.target.value))}
+                    value={photoStudio.passport4 ?? ''}
+                    onChange={(e) => setNestedRate('photoStudio', 'passport4', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>Passport 8-Pack (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={photoStudio.passport8 ?? 50}
-                    onChange={(e) => setNestedRate('photoStudio', 'passport8', Number(e.target.value))}
+                    value={photoStudio.passport8 ?? ''}
+                    onChange={(e) => setNestedRate('photoStudio', 'passport8', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>Stamp 4-Pack (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={photoStudio.stamp4 ?? 20}
-                    onChange={(e) => setNestedRate('photoStudio', 'stamp4', Number(e.target.value))}
+                    value={photoStudio.stamp4 ?? ''}
+                    onChange={(e) => setNestedRate('photoStudio', 'stamp4', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>4R Photo 4x6&quot; (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={photoStudio.photo4R ?? 20}
-                    onChange={(e) => setNestedRate('photoStudio', 'photo4R', Number(e.target.value))}
+                    value={photoStudio.photo4R ?? ''}
+                    onChange={(e) => setNestedRate('photoStudio', 'photo4R', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>A4 Photo Sheet (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={photoStudio.a4PhotoSheet ?? 60}
-                    onChange={(e) => setNestedRate('photoStudio', 'a4PhotoSheet', Number(e.target.value))}
+                    value={photoStudio.a4PhotoSheet ?? ''}
+                    onChange={(e) => setNestedRate('photoStudio', 'a4PhotoSheet', e.target.value)}
                   />
                 </div>
               </div>
@@ -468,30 +443,30 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                   <label>Spiral Binding (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={binding.spiral ?? 30}
-                    onChange={(e) => setNestedRate('binding', 'spiral', Number(e.target.value))}
+                    value={binding.spiral ?? ''}
+                    onChange={(e) => setNestedRate('binding', 'spiral', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>Tape Binding (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={binding.tape ?? 20}
-                    onChange={(e) => setNestedRate('binding', 'tape', Number(e.target.value))}
+                    value={binding.tape ?? ''}
+                    onChange={(e) => setNestedRate('binding', 'tape', e.target.value)}
                   />
                 </div>
                 <div className="field">
                   <label>Hardcover Thesis (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={binding.hardcover ?? 300}
-                    onChange={(e) => setNestedRate('binding', 'hardcover', Number(e.target.value))}
+                    value={binding.hardcover ?? ''}
+                    onChange={(e) => setNestedRate('binding', 'hardcover', e.target.value)}
                   />
                 </div>
               </div>
@@ -510,10 +485,10 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                   <label>Base Edit Charge / File (৳)</label>
                   <input
                     type="number"
-                    step="0.5"
+                    step="any"
                     min="0"
-                    value={rates.baseEditFee ?? 30}
-                    onChange={(e) => setRateField('baseEditFee', Number(e.target.value))}
+                    value={rates.baseEditFee ?? ''}
+                    onChange={(e) => setRateField('baseEditFee', e.target.value)}
                   />
                 </div>
               </div>
@@ -536,9 +511,9 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                   <input
                     type="number"
                     min="1"
-                    value={bulk.tier1MinPages ?? 50}
+                    value={bulk.tier1MinPages ?? ''}
                     onChange={(e) =>
-                      setNestedRate('bulkDiscount', 'tier1MinPages', Number(e.target.value))
+                      setNestedRate('bulkDiscount', 'tier1MinPages', e.target.value)
                     }
                   />
                 </div>
@@ -548,9 +523,9 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                     type="number"
                     min="0"
                     max="90"
-                    value={bulk.tier1Percent ?? 10}
+                    value={bulk.tier1Percent ?? ''}
                     onChange={(e) =>
-                      setNestedRate('bulkDiscount', 'tier1Percent', Number(e.target.value))
+                      setNestedRate('bulkDiscount', 'tier1Percent', e.target.value)
                     }
                   />
                 </div>
@@ -559,9 +534,9 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                   <input
                     type="number"
                     min="1"
-                    value={bulk.tier2MinPages ?? 100}
+                    value={bulk.tier2MinPages ?? ''}
                     onChange={(e) =>
-                      setNestedRate('bulkDiscount', 'tier2MinPages', Number(e.target.value))
+                      setNestedRate('bulkDiscount', 'tier2MinPages', e.target.value)
                     }
                   />
                 </div>
@@ -571,9 +546,9 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                     type="number"
                     min="0"
                     max="90"
-                    value={bulk.tier2Percent ?? 15}
+                    value={bulk.tier2Percent ?? ''}
                     onChange={(e) =>
-                      setNestedRate('bulkDiscount', 'tier2Percent', Number(e.target.value))
+                      setNestedRate('bulkDiscount', 'tier2Percent', e.target.value)
                     }
                   />
                 </div>
@@ -586,7 +561,20 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
           <div className="rates-stack">
             <div className="panel">
               <div className="rate-card-head">
-                <h3>💳 bKash Account</h3>
+                <h3>💵 সরাসরি দোকান ক্যাশ পেমেন্ট (Cash at Counter)</h3>
+                <ActiveToggle
+                  checked={payments.cashActive !== false}
+                  onChange={(v) => setPaymentField('cashActive', v)}
+                />
+              </div>
+              <p className="muted">
+                চালু থাকলে কাস্টমার অর্ডার পাঠানোর সময় &ldquo;সরাসরি দোকানে ক্যাশ পেমেন্ট&rdquo; অপশন নির্বাচন করতে পারবে।
+              </p>
+            </div>
+
+            <div className="panel">
+              <div className="rate-card-head">
+                <h3>💳 bKash Account (অনলাইন পেমেন্ট)</h3>
                 <ActiveToggle
                   checked={Boolean(payments.bkashActive)}
                   onChange={(v) => setPaymentField('bkashActive', v)}
@@ -596,7 +584,9 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                 <div className="field">
                   <label>bKash Number</label>
                   <input
-                    value={payments.bkashNumber || ''}
+                    type="tel"
+                    inputMode="tel"
+                    value={payments.bkashNumber ?? ''}
                     onChange={(e) => setPaymentField('bkashNumber', e.target.value)}
                     placeholder="01XXXXXXXXX"
                   />
@@ -609,7 +599,7 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                   >
                     <option value="Personal">Personal (Send Money)</option>
                     <option value="Merchant">Merchant (Payment)</option>
-                    <option value="Agent">Agent</option>
+                    <option value="Agent">Agent (Cash Out)</option>
                   </select>
                 </div>
               </div>
@@ -617,7 +607,7 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
 
             <div className="panel">
               <div className="rate-card-head">
-                <h3>💳 Nagad Account</h3>
+                <h3>💳 Nagad Account (অনলাইন পেমেন্ট)</h3>
                 <ActiveToggle
                   checked={Boolean(payments.nagadActive)}
                   onChange={(v) => setPaymentField('nagadActive', v)}
@@ -627,7 +617,9 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                 <div className="field">
                   <label>Nagad Number</label>
                   <input
-                    value={payments.nagadNumber || ''}
+                    type="tel"
+                    inputMode="tel"
+                    value={payments.nagadNumber ?? ''}
                     onChange={(e) => setPaymentField('nagadNumber', e.target.value)}
                     placeholder="01XXXXXXXXX"
                   />
@@ -640,7 +632,7 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
                   >
                     <option value="Personal">Personal (Send Money)</option>
                     <option value="Merchant">Merchant (Payment)</option>
-                    <option value="Agent">Agent</option>
+                    <option value="Agent">Agent (Cash Out)</option>
                   </select>
                 </div>
               </div>
@@ -650,7 +642,7 @@ export function MyShopView({ settings, onSaveSettings, onSettingsSync, onNotify 
               <div className="field">
                 <label>পেমেন্ট নির্দেশনা (কাস্টমার পোর্টালে দেখাবে)</label>
                 <input
-                  value={payments.paymentNote || ''}
+                  value={payments.paymentNote ?? ''}
                   onChange={(e) => setPaymentField('paymentNote', e.target.value)}
                 />
               </div>
@@ -733,7 +725,7 @@ export function GuideView({ runtime }) {
         <h2>দোকানদার ব্যবহার গাইড</h2>
         <ol className="guide-steps">
           <li>
-            <b>দোকান ও রেট সেটআপ:</b> <b>আমার দোকান</b> মেনু থেকে দোকানের ছবি, ট্রেড লাইসেন্স, NID, প্রিন্ট রেট ও bKash/Nagad নম্বর সেট করুন।
+            <b>দোকান ও রেট সেটআপ:</b> <b>আমার দোকান</b> মেনু থেকে দোকানের ছবি, প্রিন্ট রেট, বাইন্ডিং রেট, বাল্ক ডিসকাউন্ট ও bKash/Nagad/ক্যাশ পেমেন্ট সেট করুন।
           </li>
           <li>
             <b>কাউন্টার QR প্রিন্ট:</b> <b>কাস্টম স্ট্যান্ডি পোস্টার</b> খুলে A4 পোস্টার প্রিন্ট করে কাউন্টারে রাখুন।
@@ -742,7 +734,7 @@ export function GuideView({ runtime }) {
             <b>বাঁকা-তেরা ছবি সোজা করা:</b> কাস্টমার বাঁকা ছবি পাঠালে অর্ডার কার্ডের <b>সোজা করুন</b> বাটনে চাপ দিন—৪ কোণা টেনে বা সূক্ষ্ম ঘোরানো দিয়ে একদম সোজা করে প্রিন্ট করতে পারবেন।
           </li>
           <li>
-            <b>পিকআপ সম্পন্ন:</b> প্রিন্ট শেষ হলে <b>প্রিন্ট সম্পন্ন (রেডি)</b> চাপুন—কাস্টমারের মোবাইলেও সাথে সাথে "রেডি" স্ট্যাটাস দেখাবে।
+            <b>পিকআপ সম্পন্ন:</b> প্রিন্ট শেষ হলে <b>প্রিন্ট সম্পন্ন (রেডি)</b> চাপুন—কাস্টমারের মোবাইলেও সাথে সাথে &ldquo;রেডি&rdquo; স্ট্যাটাস দেখাবে।
           </li>
         </ol>
       </section>

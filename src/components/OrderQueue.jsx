@@ -187,13 +187,27 @@ export default function OrderQueue({
                       <span className="pin-pill"> বাইন্ডিং: {o.bindingType}</span>
                     )}
                     {o.editAndPrint && <span className="pin-pill"> Edit &amp; Print</span>}
-                    {o.paymentMethod && o.paymentMethod !== 'cash' && (
+                    {o.paymentMethod && o.paymentMethod !== 'cash' ? (
                       <span className="pin-pill">
                         {' '}
                         {o.paymentMethod.toUpperCase()}
                         {o.paymentTrxId ? `: ${o.paymentTrxId}` : ''}
                       </span>
+                    ) : (
+                      <span className="pin-pill"> ক্যাশ</span>
                     )}
+                    <button
+                      type="button"
+                      className={`pay-status-chip ${o.paymentStatus === 'paid' ? 'paid' : 'unpaid'}`}
+                      onClick={() =>
+                        onUpdateOrder(o.id, {
+                          paymentStatus: o.paymentStatus === 'paid' ? 'unpaid' : 'paid',
+                        })
+                      }
+                      title="ক্লিক করে পেমেন্ট পরিশোধিত/বাকি পরিবর্তন করুন"
+                    >
+                      {o.paymentStatus === 'paid' ? '✓ পরিশোধিত' : 'পেমেন্ট বাকি'}
+                    </button>
                   </div>
 
                   {o.notes && <div className="order-note">নোট: {o.notes}</div>}

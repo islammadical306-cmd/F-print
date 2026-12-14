@@ -1986,6 +1986,87 @@ footer {
   font-size: 12px;
 }
 
+.pay-method-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.pay-option {
+  text-align: left;
+  border: 1px solid #d5e0e8;
+  background: #fff;
+  border-radius: 9px;
+  padding: 10px 12px;
+  cursor: pointer;
+  display: grid;
+  gap: 2px;
+}
+
+.pay-option b {
+  font-size: 12px;
+  color: #102a43;
+}
+
+.pay-option small {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.pay-option.on {
+  background: #e4f4ee;
+  border-color: #137c62;
+}
+
+.online-pay-detail {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #cbd5e1;
+}
+
+.copy-num-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  background: #fff;
+  border: 1px solid #dce5ec;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.btn-copy-num {
+  border: 1px solid #137c62;
+  background: #e4f4ee;
+  color: #065f46;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font: 600 11px inherit;
+  cursor: pointer;
+}
+
+.pay-status-chip {
+  border: 0;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font: 700 11px inherit;
+  cursor: pointer;
+  margin-left: 4px;
+}
+
+.pay-status-chip.paid {
+  background: #d1fae5;
+  color: #065f46;
+}
+
+.pay-status-chip.unpaid {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
 @media (max-width: 1100px) {
   .form-grid.five-cols,
   .form-grid.four-cols,

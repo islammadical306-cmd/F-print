@@ -113,7 +113,14 @@ export default function CustomerPortal({ onSwitchToCounter }) {
     fetch('/api/state')
       .then((r) => r.json())
       .then((d) => {
-        if (d.settings) setShop(d.settings);
+        if (d.settings) {
+          setShop(d.settings);
+          const p = d.settings.payments || {};
+          if (p.cashActive === false) {
+            if (p.bkashActive && p.bkashNumber) setPaymentMethod('bkash');
+            else if (p.nagadActive && p.nagadNumber) setPaymentMethod('nagad');
+          }
+        }
         if (d.runtime) setRuntime(d.runtime);
       })
       .catch(() => {});
@@ -365,6 +372,18 @@ export default function CustomerPortal({ onSwitchToCounter }) {
               {activeOrder.breakdown?.discountAmount > 0 && (
                 <div><span>বাল্ক ডিসকাউন্ট ({activeOrder.breakdown.discountPercent}%)</span><b>-৳{activeOrder.breakdown.discountAmount}</b></div>
               )}
+              <div>
+                <span>পেমেন্ট মাধ্যম</span>
+                <b>
+                  {activeOrder.paymentMethod === 'bkash'
+                    ? `bKash${activeOrder.paymentTrxId ? ` (${activeOrder.paymentTrxId})` : ''}`
+                    : activeOrder.paymentMethod === 'nagad'
+                    ? `Nagad${activeOrder.paymentTrxId ? ` (${activeOrder.paymentTrxId})` : ''}`
+                    : 'দোকানে ক্যাশ পেমেন্ট'}
+                  {' · '}
+                  {activeOrder.paymentStatus === 'paid' ? 'পরিশোধিত' : 'যাচাই/বাকি'}
+                </b>
+              </div>
               <div><span>মোট বিল</span><b>৳{Number(activeOrder.price || 0).toFixed(0)}</b></div>
             </div>
 
@@ -568,43 +587,99 @@ export default function CustomerPortal({ onSwitchToCounter }) {
               )}
             </div>
 
-            {((payments.bkashActive && payments.bkashNumber) ||
-              (payments.nagadActive && payments.nagadNumber)) && (
-              <div className="payment-box">
-                <div className="payment-head">
-                  <b>💳 পেমেন্ট মাধ্যম (ঐচ্ছিক অগ্রিম বা কাউন্টারে নগদ)</b>
-                  {payments.paymentNote && <small>{payments.paymentNote}</small>}
-                </div>
-                <div className="payment-accounts">
-                  {payments.bkashActive && payments.bkashNumber && (
-                    <span>bKash ({payments.bkashType}): <b>{payments.bkashNumber}</b></span>
-                  )}
-                  {payments.nagadActive && payments.nagadNumber && (
-                    <span>Nagad ({payments.nagadType}): <b>{payments.nagadNumber}</b></span>
-                  )}
-                </div>
-                <div className="form-grid">
-                  <div className="field">
-                    <label>পেমেন্ট পদ্ধতি</label>
-                    <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
-                      <option value="cash">কাউন্টারে নগদ (Cash)</option>
-                      {payments.bkashActive && payments.bkashNumber && <option value="bkash">bKash</option>}
-                      {payments.nagadActive && payments.nagadNumber && <option value="nagad">Nagad</option>}
-                    </select>
-                  </div>
-                  {paymentMethod !== 'cash' && (
-                    <div className="field">
-                      <label>Transaction ID (TrxID)</label>
-                      <input
-                        value={paymentTrxId}
-                        onChange={(e) => setPaymentTrxId(e.target.value)}
-                        placeholder="যেমন: BKA8X..."
-                      />
-                    </div>
-                  )}
-                </div>
+            <div className="payment-box">
+              <div className="payment-head">
+                <b>💳 পেমেন্ট অপশন (অনলাইন বা সরাসরি দোকানে ক্যাশ)</b>
+                {payments.paymentNote && <small>{payments.paymentNote}</small>}
               </div>
-            )}
+
+              <div className="pay-method-grid">
+                {payments.cashActive !== false && (
+                  <button
+                    type="button"
+                    className={`pay-option ${paymentMethod === 'cash' ? 'on' : ''}`}
+                    onClick={() => setPaymentMethod('cash')}
+                  >
+                    <b>💵 সরাসরি দোকান ক্যাশ</b>
+                    <small>প্রিন্ট নেওয়ার সময় নগদ দিন</small>
+                  </button>
+                )}
+                {payments.bkashActive && payments.bkashNumber && (
+                  <button
+                    type="button"
+                    className={`pay-option ${paymentMethod === 'bkash' ? 'on' : ''}`}
+                    onClick={() => setPaymentMethod('bkash')}
+                  >
+                    <b>📱 bKash ({payments.bkashType || 'Personal'})</b>
+                    <small>{payments.bkashNumber}</small>
+                  </button>
+                )}
+                {payments.nagadActive && payments.nagadNumber && (
+                  <button
+                    type="button"
+                    className={`pay-option ${paymentMethod === 'nagad' ? 'on' : ''}`}
+                    onClick={() => setPaymentMethod('nagad')}
+                  >
+                    <b>📱 Nagad ({payments.nagadType || 'Personal'})</b>
+                    <small>{payments.nagadNumber}</small>
+                  </button>
+                )}
+              </div>
+
+              {paymentMethod === 'bkash' && payments.bkashNumber && (
+                <div className="online-pay-detail">
+                  <div className="copy-num-row">
+                    <span>
+                      bKash নম্বরে <b>৳{breakdown.total}</b>{' '}
+                      {payments.bkashType === 'Merchant' ? 'Payment' : 'Send Money'} করুন:{' '}
+                      <b>{payments.bkashNumber}</b>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-copy-num"
+                      onClick={() => navigator.clipboard?.writeText(payments.bkashNumber)}
+                    >
+                      নম্বর কপি
+                    </button>
+                  </div>
+                  <div className="field">
+                    <label>bKash Transaction ID (TrxID)</label>
+                    <input
+                      value={paymentTrxId}
+                      onChange={(e) => setPaymentTrxId(e.target.value)}
+                      placeholder="টাকা পাঠিয়ে TrxID দিন (যেমন: BKA8X...)"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {paymentMethod === 'nagad' && payments.nagadNumber && (
+                <div className="online-pay-detail">
+                  <div className="copy-num-row">
+                    <span>
+                      Nagad নম্বরে <b>৳{breakdown.total}</b>{' '}
+                      {payments.nagadType === 'Merchant' ? 'Payment' : 'Send Money'} করুন:{' '}
+                      <b>{payments.nagadNumber}</b>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-copy-num"
+                      onClick={() => navigator.clipboard?.writeText(payments.nagadNumber)}
+                    >
+                      নম্বর কপি
+                    </button>
+                  </div>
+                  <div className="field">
+                    <label>Nagad Transaction ID (TrxID)</label>
+                    <input
+                      value={paymentTrxId}
+                      onChange={(e) => setPaymentTrxId(e.target.value)}
+                      placeholder="টাকা পাঠিয়ে TrxID দিন"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="field">
               <label>বিশেষ নির্দেশনা (যদি থাকে)</label>

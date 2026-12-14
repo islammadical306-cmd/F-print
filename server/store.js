@@ -46,13 +46,14 @@ export const DEFAULT_RATES = {
 };
 
 export const DEFAULT_PAYMENTS = {
+  cashActive: true,
   bkashActive: true,
   bkashNumber: '',
   bkashType: 'Personal',
   nagadActive: true,
   nagadNumber: '',
   nagadType: 'Personal',
-  paymentNote: 'প্রিন্ট অর্ডার পাঠানোর পর bKash/Nagad অথবা কাউন্টারে নগদ পেমেন্ট করতে পারবেন।',
+  paymentNote: 'প্রিন্ট অর্ডার পাঠানোর পর অনলাইন (bKash/Nagad) অথবা সরাসরি দোকানে ক্যাশ পেমেন্ট করুন।',
 };
 
 const DEFAULT_SETTINGS = {
@@ -441,6 +442,7 @@ export async function updateSettings(patch) {
 
   if (patch.payments && typeof patch.payments === 'object') {
     const p = patch.payments;
+    if (typeof p.cashActive === 'boolean') next.payments.cashActive = p.cashActive;
     if (typeof p.bkashActive === 'boolean') next.payments.bkashActive = p.bkashActive;
     if (typeof p.bkashNumber === 'string') next.payments.bkashNumber = p.bkashNumber.trim().slice(0, 25);
     if (['Personal', 'Merchant', 'Agent'].includes(p.bkashType)) next.payments.bkashType = p.bkashType;
@@ -661,6 +663,7 @@ export async function createOrder(payload, uploadedFiles) {
       ? payload.paymentMethod
       : 'cash',
     paymentTrxId: (payload.paymentTrxId || '').trim().slice(0, 40),
+    paymentStatus: payload.paymentTrxId ? 'verifying' : 'unpaid',
     breakdown,
     price: estimatedPrice,
     notes: (payload.notes || '').trim().slice(0, 300),
@@ -710,6 +713,9 @@ export async function updateOrder(orderId, patch) {
   if (patch.copies !== undefined) {
     const c = Number(patch.copies);
     if (Number.isFinite(c) && c >= 1 && c <= 500) next.copies = c;
+  }
+  if (['unpaid', 'verifying', 'paid'].includes(patch.paymentStatus)) {
+    next.paymentStatus = patch.paymentStatus;
   }
   if (
     patch.status &&
